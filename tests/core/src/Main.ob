@@ -1,0 +1,282 @@
+MODULE Main;
+(* The stream of events without a heap: what they are, that cuts in the input do not change them, limits and failures. *)
+IMPORT R := XML.Reader, Bytes, UTF8 := Text.UTF8, Codes;
+
+CONST
+  Rich = "\u{feff}<?xml version='1.0' encoding=\"UTF-8\"?>\r\n<!-- a-b --><?go now??>\n<a x='1&amp;\r\n2' \u{e9}:y=\"&#x1F600;\">]]&gt;\u{6f22}\r<b/><![CDATA[]]]]>&#65;]</a ><!---->\n"::bytes;
+  (* UTF-16 with a mark, a character of two units, and a line end of two characters. ~ stands for a zero byte. *)
+  Wide = "??~<~a~>????~\r~\n~<~/~a~>"::bytes;
+  Typed = "<!DOCTYPE a PUBLIC 'p' \"s>\" ><a>&lt;</a>"::bytes;
+
+VAR
+  reader: R.Reader; event: R.Event; error: R.Error;
+  big: ARRAY 70000 OF BYTE; used: INTEGER;
+  input: Bytes.Range; seed: INTEGER;
+
+PROCEDURE Fresh(depth, attributes: INTEGER; doctype: BOOLEAN);
+VAR limits: R.Limits;
+BEGIN
+  R.Defaults(limits); limits.depth := depth; limits.attributes := attributes; limits.doctype := doctype;
+  ASSERT(R.Reset(reader, limits) = R.Ok)
+END Fresh;
+
+PROCEDURE Mix(VAR sum: INTEGER; n: INTEGER);
+BEGIN sum := (sum * 1000003 + n + 1) MOD 4294967291
+END Mix;
+
+(* Read big[0..count) in pieces of size bytes, the first of first bytes. sum stands for all events. *)
+PROCEDURE Sum(count, first, size: INTEGER; doctype: BOOLEAN; VAR sum: INTEGER): INTEGER;
+VAR input: Bytes.Range; status, i, end: INTEGER;
+BEGIN
+  Fresh(256, 256, doctype); sum := 0; end := first; status := R.NeedInput;
+  WHILE status = R.NeedInput DO
+    IF end > count THEN end := count END;
+    input.count := end - input.start;
+    REPEAT
+      status := R.Next(reader, big, input, event);
+      IF status = R.Ok THEN
+        Mix(sum, event.kind); Mix(sum, event.offset); Mix(sum, event.line); Mix(sum, event.column); Mix(sum, event.depth);
+        Mix(sum, event.count); Mix(sum, ORD(event.last)); FOR i := 0 TO event.count - 1 DO Mix(sum, event.data[i]) END
+      ELSIF status = R.NeedInput THEN ASSERT((input.count = 0) & (input.start = end)) END
+    UNTIL status # R.Ok;
+    IF (status = R.NeedInput) & (end = count) THEN status := R.Finish(reader); IF status = R.NeedInput THEN status := -1 END
+    ELSE end := end + size END
+  END;
+  R.GetError(reader, error); ASSERT(error.code = status);
+  ASSERT((status = R.Ok) = (error.offset = -1));
+  Mix(sum, status); Mix(sum, R.ReasonOf(error)); Mix(sum, error.offset); Mix(sum, error.line); Mix(sum, error.column)
+RETURN status
+END Sum;
+
+PROCEDURE Fill(data: ARRAY OF BYTE);
+BEGIN ASSERT(Bytes.Copy(data, 0, LEN(data), big, 0)); used := LEN(data)
+END Fill;
+
+PROCEDURE Append(data: ARRAY OF BYTE);
+BEGIN ASSERT(Bytes.Copy(data, 0, LEN(data), big, used)); INC(used, LEN(data))
+END Append;
+
+PROCEDURE FillWide;
+VAR i: INTEGER;
+BEGIN
+  Fill(Wide); FOR i := 0 TO used - 1 DO IF big[i] = ORD("~") THEN big[i] := 0 END END;
+  big[0] := 0FEH; big[1] := 0FFH; big[8] := 0D8H; big[9] := 3DH; big[10] := 0DEH; big[11] := 0
+END FillWide;
+
+(* ---- Events ---- *)
+
+PROCEDURE Expect(kind, line, column, depth: INTEGER; data: ARRAY OF BYTE);
+BEGIN
+  ASSERT(R.Next(reader, big, input, event) = R.Ok);
+  ASSERT((event.kind = kind) & (event.line = line) & (event.column = column) & (event.depth = depth) & R.Is(event, data))
+END Expect;
+
+PROCEDURE Events;
+BEGIN
+  Fill(Rich); Fresh(256, 256, FALSE); input.start := 0; input.count := used;
+  Expect(R.Comment, 2, 1, 0, " a-b "::bytes); ASSERT(event.offset = 43);
+  Expect(R.Instruction, 2, 13, 0, "go"::bytes); Expect(R.Value, 2, 18, 0, "now?"::bytes);
+  Expect(R.StartElement, 3, 1, 0, "a"::bytes);
+  Expect(R.Attribute, 3, 4, 1, "x"::bytes); Expect(R.Value, 3, 6, 1, "1& 2"::bytes);
+  Expect(R.Attribute, 4, 4, 1, "\u{e9}:y"::bytes); Expect(R.Value, 4, 8, 1, "\u{1f600}"::bytes);
+  Expect(R.StartContent, 4, 19, 1, ""::bytes);
+  Expect(R.Text, 4, 20, 1, "]]>\u{6f22}\n"::bytes);
+  Expect(R.StartElement, 5, 1, 1, "b"::bytes); Expect(R.StartContent, 5, 3, 2, ""::bytes); Expect(R.EndElement, 5, 3, 1, "b"::bytes);
+  Expect(R.Text, 5, 14, 1, "]]A]"::bytes);
+  Expect(R.EndElement, 5, 25, 0, "a"::bytes); Expect(R.Comment, 5, 30, 0, ""::bytes);
+  ASSERT((R.Next(reader, big, input, event) = R.NeedInput) & (event.kind = R.Comment)); ASSERT(R.Finish(reader) = R.Ok);
+  ASSERT(~R.Is(event, "a"::bytes));
+
+  FillWide; Fresh(256, 256, FALSE); input.start := 0; input.count := used;
+  Expect(R.StartElement, 1, 1, 0, "a"::bytes); ASSERT(event.offset = 2);
+  Expect(R.StartContent, 1, 3, 1, ""::bytes); Expect(R.Text, 1, 4, 1, "\u{1f600}\n"::bytes);
+  Expect(R.EndElement, 2, 1, 0, "a"::bytes); ASSERT(event.offset = 16);
+
+  Fill(Typed); Fresh(256, 256, TRUE); input.start := 0; input.count := used;
+  Expect(R.DoctypeName, 1, 1, 0, "a"::bytes); Expect(R.StartElement, 1, 30, 0, "a"::bytes)
+END Events;
+
+(* ---- Cuts ---- *)
+
+PROCEDURE Cut(status: INTEGER; doctype: BOOLEAN);
+VAR i, whole, cut: INTEGER;
+BEGIN
+  ASSERT(Sum(used, used, 1, doctype, whole) = status);
+  FOR i := 0 TO used DO ASSERT(Sum(used, i, used, doctype, cut) = status); ASSERT(cut = whole) END;
+  FOR i := 1 TO 3 DO ASSERT(Sum(used, i, i, doctype, cut) = status); ASSERT(cut = whole) END
+END Cut;
+
+(* Every beginning of a document is Truncated, and only the whole is complete. *)
+PROCEDURE Beginnings(end: INTEGER; doctype: BOOLEAN);
+VAR i, sum: INTEGER;
+BEGIN FOR i := 0 TO end - 1 DO ASSERT(Sum(i, i, 1, doctype, sum) = R.Truncated) END; ASSERT(Sum(end, end, 1, doctype, sum) = R.Ok)
+END Beginnings;
+
+PROCEDURE Cuts;
+BEGIN
+  Fill(Rich); Cut(R.Ok, FALSE); Beginnings(LEN(Rich) - 8, FALSE);
+  FillWide; Cut(R.Ok, FALSE); Beginnings(LEN(Wide), FALSE);
+  Fill(Typed); Cut(R.Ok, TRUE); Beginnings(LEN(Typed), TRUE); Cut(R.Doctype, FALSE);
+  Fill(""::bytes); Cut(R.Truncated, FALSE);
+  Fill("<a>\u{e9}</a>"::bytes); big[4] := ORD("b"); Cut(R.InvalidText, FALSE); Fill("<a>&#0;</a>"::bytes); Cut(R.InvalidCharacter, FALSE);
+  Fill("<a b='' b=''/>"::bytes); Cut(R.Duplicate, FALSE); Fill("<a>&eacute;</a>"::bytes); Cut(R.UnknownEntity, FALSE);
+  Fill("<?xml version='1.0' encoding='ISO-8859-2'?><a/>"::bytes); Cut(R.Unsupported, FALSE); Fill("<a></b>"::bytes); Cut(R.Syntax, FALSE);
+  Fill("<!DOCTYPE a [ ]><a/>"::bytes); Cut(R.Doctype, TRUE); Fill("<a/>\u{e9}"::bytes); DEC(used); Cut(R.Truncated, FALSE)
+END Cuts;
+
+(* Every byte in this encoding, as a text and as a value, against the table and wherever the input is cut. *)
+PROCEDURE Encoding(name, table: ARRAY OF BYTE);
+VAR b, code, status, at, whole, cut, i, want: INTEGER; part: Bytes.Range; seen: BOOLEAN; form: INTEGER;
+BEGIN
+  part.start := 0; part.count := LEN(table);
+  FOR b := 0 TO 255 DO
+    at := part.start; ASSERT(UTF8.Next(table, part, code) = UTF8.Ok); want := R.Ok;
+    IF code = 0FFFFH THEN want := R.InvalidText
+    ELSIF (b < 32) & (b # 9) & (b # 10) & (b # 13) THEN want := R.InvalidCharacter END;
+    IF (b # ORD("<")) & (b # ORD("&")) & (b # ORD("'")) THEN
+      FOR form := 0 TO 1 DO
+        Fill("<?xml version='1.0' encoding='"::bytes); Append(name);
+        IF form = 0 THEN Append("'?><a>x"::bytes) ELSE Append("'?><a b='x"::bytes) END;
+        big[used] := b; INC(used); IF form = 0 THEN Append("y</a>"::bytes) ELSE Append("y'/>"::bytes) END;
+        ASSERT(Sum(used, used, 1, FALSE, whole) = want);
+        IF want # R.Ok THEN ASSERT(error.offset = LEN(name) + 37 + 3 * form) END;
+        FOR i := used - 8 TO used DO ASSERT(Sum(used, i, used, FALSE, cut) = want); ASSERT(cut = whole) END;
+        ASSERT(Sum(used, 1, 1, FALSE, cut) = want); ASSERT(cut = whole);
+        Fresh(9, 9, FALSE); input.start := 0; input.count := used; seen := FALSE;
+        REPEAT
+          status := R.Next(reader, big, input, event);
+          IF (status = R.Ok) & (event.count > 2) THEN
+            seen := TRUE;
+            ASSERT(event.count = 2 + part.start - at);
+            IF b = 13 THEN ASSERT(event.data[1] = 10 + 22 * form)
+            ELSIF (form = 1) & ((b = 9) OR (b = 10)) THEN ASSERT(event.data[1] = 32)
+            ELSE FOR i := at TO part.start - 1 DO ASSERT(event.data[1 + i - at] = table[i]) END END
+          END
+        UNTIL status # R.Ok;
+        ASSERT(seen = (want = R.Ok))
+      END
+    END
+  END;
+  ASSERT(part.count = 0)
+END Encoding;
+
+PROCEDURE Encodings;
+BEGIN
+  Encoding("ISO-8859-1"::bytes, Codes.Latin); Encoding("windows-1252"::bytes, Codes.Windows);
+  Encoding("iso_8859-1"::bytes, Codes.Latin); Encoding("Iso8859-1"::bytes, Codes.Latin);
+  Encoding("latin1"::bytes, Codes.Latin); Encoding("Latin-1"::bytes, Codes.Latin); Encoding("CP1252"::bytes, Codes.Windows)
+END Encodings;
+
+(* A long item comes in several events of at most Capacity bytes, never cut inside a character. *)
+PROCEDURE Pieces;
+VAR lead, i, total, status, kind, events: INTEGER;
+BEGIN
+  FOR kind := 0 TO 4 DO
+    FOR lead := 0 TO 5 DO
+      Fill("<a>"::bytes);
+      CASE kind OF 0: Append(""::bytes) | 1: Append("<![CDATA["::bytes) | 2: Append("<!--"::bytes) | 3: Append("<?p "::bytes) | 4: Append("<b c='"::bytes) END;
+      FOR i := 1 TO 1018 + lead DO Append("x"::bytes) END; Append("]\u{1f600}"::bytes); FOR i := 1 TO 400 DO Append("\u{6f22}"::bytes) END;
+      CASE kind OF 0: Append(""::bytes) | 1: Append("]]>"::bytes) | 2: Append("-->"::bytes) | 3: Append("?>"::bytes) | 4: Append("'/>"::bytes) END;
+      Append("</a>"::bytes); Fresh(9, 9, FALSE); input.start := 0; input.count := used; total := 0; events := 0;
+      REPEAT
+        status := R.Next(reader, big, input, event);
+        IF (status = R.Ok) & (event.count > 1) THEN
+          INC(total, event.count); INC(events); ASSERT(event.last = (total = 1018 + lead + 5 + 1200));
+          ASSERT((event.data[0] DIV 64 # 2) & (event.count <= R.Capacity))
+        END
+      UNTIL status # R.Ok;
+      ASSERT((R.Finish(reader) = R.Ok) & (total = 1018 + lead + 5 + 1200) & (events = 3))
+    END
+  END
+END Pieces;
+
+(* ---- Failures ---- *)
+
+PROCEDURE Failures;
+VAR limits: R.Limits; other: R.Reader; status: INTEGER; small: Bytes.Range;
+BEGIN
+  (* a reader that was never touched *)
+  R.GetError(other, error); ASSERT((error.code = R.Ok) & (error.offset = -1) & (error.line = 0));
+  ASSERT(R.Finish(other) = R.Truncated); ASSERT(R.Finish(other) = R.Truncated);
+  R.GetError(other, error); ASSERT((error.code = R.Truncated) & (error.offset = 0) & (error.line = 1) & (error.column = 1));
+
+  (* a failure stays, and takes no more input *)
+  Fill("<a></b><c/>"::bytes); Fresh(9, 9, FALSE); input.start := 0; input.count := used;
+  REPEAT status := R.Next(reader, big, input, event) UNTIL status # R.Ok;
+  ASSERT(status = R.Syntax); event.kind := 77; small := input;
+  ASSERT((R.Next(reader, big, input, event) = R.Syntax) & (event.kind = 77) & (input.start = small.start) & (input.count = small.count));
+  ASSERT(R.Finish(reader) = R.Syntax); R.GetError(reader, error); ASSERT((error.offset = 3) & (error.line = 1) & (error.column = 4));
+
+  (* wrong arguments change nothing *)
+  Fresh(9, 9, FALSE); input.start := LEN(big); input.count := 1; ASSERT(R.Next(reader, big, input, event) = R.InvalidRange);
+  input.start := -1; ASSERT(R.Next(reader, big, input, event) = R.InvalidRange); input.start := 0; input.count := -1;
+  ASSERT((R.Next(reader, big, input, event) = R.InvalidRange) & (event.kind = 77));
+  Fill("<a><b/></a>"::bytes); input.start := 0; input.count := used; ASSERT((R.Next(reader, big, input, event) = R.Ok) & (event.kind = R.StartElement));
+  R.Defaults(limits); limits.depth := R.MaxDepth + 1; ASSERT(R.Reset(reader, limits) = R.InvalidRange);
+  limits.depth := -1; ASSERT(R.Reset(reader, limits) = R.InvalidRange); limits.depth := 0; limits.attributes := -1; ASSERT(R.Reset(reader, limits) = R.InvalidRange);
+  limits.attributes := R.MaxAttributes + 1; ASSERT(R.Reset(reader, limits) = R.InvalidRange);
+
+  (* Finish before all events were taken *)
+  ASSERT(R.Finish(reader) = R.InvalidState); ASSERT(R.Next(reader, big, input, event) = R.Ok);
+  ASSERT(event.kind = R.StartContent);
+  ASSERT((R.Next(reader, big, input, event) = R.Ok) & (event.kind = R.StartElement)); ASSERT((R.Next(reader, big, input, event) = R.Ok) & (event.kind = R.StartContent));
+  ASSERT(R.Finish(reader) = R.InvalidState); ASSERT((R.Next(reader, big, input, event) = R.Ok) & (event.kind = R.EndElement));
+  ASSERT((R.Next(reader, big, input, event) = R.Ok) & (event.kind = R.EndElement)); ASSERT(R.Finish(reader) = R.Ok);
+  ASSERT((R.Next(reader, big, input, event) = R.NeedInput) & (R.Finish(reader) = R.Ok))
+END Failures;
+
+PROCEDURE All(): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  input.start := 0; input.count := used;
+  REPEAT status := R.Next(reader, big, input, event) UNTIL status # R.Ok;
+  IF status = R.NeedInput THEN status := R.Finish(reader) END
+RETURN status
+END All;
+
+PROCEDURE Limits;
+VAR i: INTEGER;
+BEGIN
+  Fill("<a><b c='' d=''/></a>"::bytes);
+  Fresh(2, 2, FALSE); ASSERT(All() = R.Ok); Fresh(1, 2, FALSE); ASSERT(All() = R.TooLarge); Fresh(2, 1, FALSE); ASSERT(All() = R.TooLarge);
+  Fresh(0, 2, FALSE); ASSERT(All() = R.TooLarge); Fresh(2, 0, FALSE); ASSERT(All() = R.TooLarge);
+  Fill("<"::bytes); FOR i := 1 TO R.Capacity DO Append("n"::bytes) END; Append("/>"::bytes); Fresh(1, 0, FALSE); ASSERT(All() = R.Ok);
+  Fill("<"::bytes); FOR i := 0 TO R.Capacity DO Append("n"::bytes) END; Append("/>"::bytes); Fresh(1, 0, FALSE); ASSERT(All() = R.TooLarge);
+  Fill(""::bytes); FOR i := 1 TO R.MaxDepth DO Append("<a>"::bytes) END; Fresh(R.MaxDepth, 0, FALSE); ASSERT(All() = R.Truncated);
+  Append("<a>"::bytes); Fresh(R.MaxDepth, 0, FALSE); ASSERT(All() = R.TooLarge)
+END Limits;
+
+(* ---- Damage ---- *)
+
+PROCEDURE Pick(n: INTEGER): INTEGER;
+BEGIN seed := (seed * 1103515245 + 12345) MOD 2147483648
+RETURN seed DIV 65536 MOD n
+END Pick;
+
+(* Whatever the bytes are, there is a verdict, and it does not depend on the cuts. *)
+PROCEDURE Damage;
+CONST Marks = "<>/!?-[]&;#x='\" D\0\u{e9}\u{6f22}\u{1f600}\u{ffff}a:"::bytes;
+VAR round, n, at, whole, cut, status, count: INTEGER;
+BEGIN
+  seed := 7;
+  FOR round := 1 TO 6000 DO
+    CASE round MOD 3 OF 0: Fill(Rich) | 1: FillWide | 2: Fill(Typed) END;
+    count := Pick(4); FOR n := 0 TO count DO
+      at := Pick(used);
+      CASE Pick(4) OF
+        0: big[at] := Pick(256)
+      | 1: big[at] := Marks[Pick(LEN(Marks))]
+      | 2: ASSERT(Bytes.Copy(big, at + 1, used - at - 1, big, at)); DEC(used)
+      | 3: ASSERT(Bytes.Copy(big, at, used - at, big, at + 1)); INC(used); big[at] := Marks[Pick(LEN(Marks))]
+      END
+    END;
+    status := Sum(used, used, 1, ODD(round), whole);
+    ASSERT(Sum(used, 1, 1, ODD(round), cut) = status); ASSERT(cut = whole);
+    ASSERT(Sum(used, Pick(used), 1 + Pick(9), ODD(round), cut) = status); ASSERT(cut = whole)
+  END
+END Damage;
+
+PROCEDURE main(): INTEGER;
+BEGIN Events; Cuts; Encodings; Pieces; Failures; Limits; Damage
+RETURN 0 END main;
+END Main.

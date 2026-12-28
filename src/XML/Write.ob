@@ -1,0 +1,169 @@
+MODULE XML;
+(* Writing: a text or a value with what it needs to be read back as it was, and a
+   part of a document. *)
+
+(* So that a reader gets exactly this back. In a value also white space needs a
+   reference. *)
+PROCEDURE PutEscaped(VAR g: Gather; data: BYTES; start, count: INTEGER; value: BOOLEAN);
+VAR i, b: INTEGER;
+BEGIN
+  FOR i := start TO start + count - 1 DO
+    b := data[i];
+    IF b = ORD("&") THEN PutWords(g, "&amp;")
+    ELSIF b = ORD("<") THEN PutWords(g, "&lt;")
+    ELSIF b = ORD(">") THEN PutWords(g, "&gt;")
+    ELSIF b = 13 THEN PutWords(g, "&#13;")
+    ELSIF value & (b = ORD("\"")) THEN PutWords(g, "&quot;")
+    ELSIF value & (b = 10) THEN PutWords(g, "&#10;")
+    ELSIF value & (b = 9) THEN PutWords(g, "&#9;")
+    ELSE PutByte(g, b) END
+  END
+END PutEscaped;
+
+PROCEDURE PutName(VAR g: Gather; v: Node; at: INTEGER);
+BEGIN PutPart(g, v.text, Field(v, at, NameAt), Field(v, at, NameSize))
+END PutName;
+
+PROCEDURE PutAttributeOf(VAR g: Gather; v: Node; at: INTEGER);
+BEGIN
+  PutByte(g, 32); PutName(g, v, at); PutWords(g, "=\"");
+  PutEscaped(g, v.text, Field(v, at, TextAt), Field(v, at, TextSize), TRUE); PutByte(g, ORD("\""))
+END PutAttributeOf;
+
+(* ---- Namespaces for a part of a document ---- *)
+
+PROCEDURE PlaceIn(data: BYTES; at: INTEGER): INTEGER;
+RETURN data[at] + 256 * (data[at + 1] + 256 * (data[at + 2] + 256 * data[at + 3]))
+END PlaceIn;
+
+(* The namespace of a prefix in around, or none. That is what a Builder remembers: for each declaration of an open element, the
+   innermost last, the prefix, the namespace, and four bytes each for their sizes and the depth of the element. *)
+PROCEDURE IsAround(around: BYTES; v: Node; name, count, space, size: INTEGER): BOOLEAN;
+VAR end, names, spaces, i: INTEGER; same: BOOLEAN;
+BEGIN
+  end := LEN(around); same := FALSE; names := -1; spaces := 0;
+  WHILE ~same & (end > 0) DO
+    DEC(end, 3 * PlaceSize); names := PlaceIn(around, end); spaces := PlaceIn(around, end + PlaceSize); DEC(end, names + spaces);
+    same := names = count; i := 0; WHILE same & (i < count) DO same := around[end + i] = v.text[name + i]; INC(i) END
+  END;
+  IF same THEN
+    same := spaces = size; i := 0; WHILE same & (i < size) DO same := around[end + names + i] = v.text[space + i]; INC(i) END
+  ELSE same := size = 0 END
+RETURN same
+END IsAround;
+
+PROCEDURE IsNameByte(b: INTEGER; first: BOOLEAN): BOOLEAN;
+RETURN (b >= ORD("a")) & (b <= ORD("z")) OR (b >= ORD("A")) & (b <= ORD("Z")) OR (b = ORD("_")) OR (b >= 128) OR
+       ~first & ((b >= ORD("0")) & (b <= ORD("9")) OR (b = ORD("-")) OR (b = ORD(".")))
+END IsNameByte;
+
+(* The declarations that the element top needs from the elements around it: the default namespace, and each prefix that is in a name
+   inside it, or that is a word in a text or a value, as in xsi:type="xs:date". Each is written once, and what is not used is not,
+   so that many parts of a document are not much longer than it. *)
+PROCEDURE PutInherited(VAR g: Gather; v: Node; top: INTEGER; around: BYTES);
+VAR i, up, space, size: INTEGER; seen: Names; none: BYTES;
+
+  PROCEDURE Need(declaration: INTEGER);
+  VAR known, name, skip: INTEGER;
+  BEGIN
+    IF (declaration > XMLSpaceNode) & (declaration < top) & (Field(v, declaration, NameSize) # 5) THEN
+      known := seen.entries.count; ASSERT(Enter(seen, declaration, 0, 0) # 0);
+      IF seen.entries.count > known THEN
+        skip := LocalStart(v, declaration); name := Field(v, declaration, NameAt) + skip;
+        IF ~IsAround(around, v, name, Field(v, declaration, NameSize) - skip, Field(v, declaration, TextAt), Field(v, declaration, TextSize)) THEN
+          PutAttributeOf(g, v, declaration)
+        END
+      END
+    END
+  END Need;
+
+  (* A word is what could be a name. *)
+  PROCEDURE NeedWords(at, end, element: INTEGER);
+  VAR start: INTEGER;
+  BEGIN
+    WHILE at < end DO
+      WHILE (at < end) & ~IsNameByte(v.text[at], TRUE) DO INC(at) END;
+      start := at; WHILE (at < end) & IsNameByte(v.text[at], FALSE) DO INC(at) END;
+      IF at > start THEN Need(Declared(v, v.text, start, at - start, element)) END
+    END
+  END NeedWords;
+
+BEGIN
+  up := Field(v, top, ParentAt); space := Declared(v, v.text, 0, 0, top);
+  IF space < top THEN
+    size := 0; IF space # 0 THEN size := Field(v, space, TextSize) END;
+    IF ~IsAround(around, v, 0, 0, Field(v, space, TextAt), size) THEN
+      PutWords(g, " xmlns=\""); PutEscaped(g, v.text, Field(v, space, TextAt), size, TRUE); PutByte(g, ORD("\""))
+    END
+  END;
+  IF (up > 0) & (LEN(v.nodes) > Field(v, 0, EndAt) * NodeSize) THEN
+    FOR i := top TO Field(v, top, EndAt) - 1 DO
+      CASE KindOf(v, i) OF
+        ElementNode: Need(Field(v, i, SpaceAt))
+      | AttributeNode: Need(Field(v, i, SpaceAt)); NeedWords(Field(v, i, TextAt), Field(v, i, TextAt) + Field(v, i, TextSize), Field(v, i, ParentAt))
+      | TextNode: NeedWords(Field(v, i, TextAt), Field(v, i, TextAt) + Field(v, i, TextSize), Field(v, i, ParentAt))
+      ELSE END
+    END;
+    none := Emptied(seen.entries, FALSE)
+  END
+END PutInherited;
+
+(* The node at with all that is in it. No call inside a call, so its depth does not matter. *)
+PROCEDURE PutTree(VAR g: Gather; v: Node; at: INTEGER; around: BYTES);
+VAR top, up, end, i, kind: INTEGER;
+
+  (* The elements that end before the node at. *)
+  PROCEDURE Close(at: INTEGER);
+  BEGIN
+    WHILE (up # top) & (Field(v, up, EndAt) <= at) DO
+      PutWords(g, "</"); PutName(g, v, up); PutByte(g, ORD(">")); up := Field(v, up, ParentAt)
+    END
+  END Close;
+
+BEGIN
+  top := Field(v, at, ParentAt); up := top; end := Field(v, at, EndAt);
+  WHILE at < end DO
+    Close(at); kind := KindOf(v, at);
+    IF kind = ElementNode THEN
+      PutByte(g, ORD("<")); PutName(g, v, at); IF up = top THEN PutInherited(g, v, at, around) END;
+      FOR i := at + 1 TO at + Field(v, at, TextSize) DO PutAttributeOf(g, v, i) END;
+      i := at + Field(v, at, TextSize) + 1;
+      IF i = Field(v, at, EndAt) THEN PutWords(g, "/>") ELSE PutByte(g, ORD(">")); up := at END;
+      at := i
+    ELSE
+      IF kind = TextNode THEN PutEscaped(g, v.text, Field(v, at, TextAt), Field(v, at, TextSize), FALSE)
+      ELSIF kind = CommentNode THEN PutWords(g, "<!--"); PutPart(g, v.text, Field(v, at, TextAt), Field(v, at, TextSize)); PutWords(g, "-->")
+      ELSE
+        PutWords(g, "<?"); PutName(g, v, at);
+        IF Field(v, at, TextSize) > 0 THEN PutByte(g, 32); PutPart(g, v.text, Field(v, at, TextAt), Field(v, at, TextSize)) END;
+        PutWords(g, "?>")
+      END;
+      INC(at)
+    END
+  END;
+  Close(end)
+END PutTree;
+
+(*! Is the file to look as before? Only what a `Node` knows is written. These differ: quotes around values are ", white space inside
+    tags is one space, <a></a> is <a/>, and a CDATA section or a reference is the text that it stands for, with &amp; &lt; &gt; and
+    others where they are needed. The declaration <?xml ... ?> and a DOCTYPE are gone, and what is around the outermost element has
+    lines of its own. *)
+(** A document, or a part of one, as text. Reading it again gives the same elements, attributes, texts, comments and instructions,
+    in the same order; only their lines and columns can be others.
+
+    An element from inside a document stands alone: it gets those xmlns attributes of the elements around it whose prefix is used in
+    it, in a name or as a word in a text or a value, and the default namespace. A text gives itself, with &amp; and the like. Empty
+    for a Node that nothing was read into.
+
+    For a file, encode it: `Files.Replace("a.xml", Text.Encode(XML.Format(doc)), report)`. Without a declaration it is UTF-8. *)
+PROCEDURE Format*(v: Node): STRING;
+VAR g: Gather; data, none: BYTES; at: INTEGER;
+BEGIN
+  IF Kind(v) = DocumentNode THEN
+    at := 1;
+    WHILE at < Field(v, 0, EndAt) DO IF at > 1 THEN PutByte(g, 10) END; PutTree(g, v, at, none); at := Field(v, at, EndAt) END
+  ELSIF Kind(v) # None THEN PutTree(g, v, v.at, none) END;
+  data := Gathered(g)
+RETURN Decoded(data, 0, LEN(data))
+END Format;
+END XML.

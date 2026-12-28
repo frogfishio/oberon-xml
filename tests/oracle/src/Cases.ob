@@ -1,0 +1,1632 @@
+MODULE Cases;
+(* 450 documents and what expat reads in them, and the edges of the character classes, as xmllint has them.
+   The documents were made from a seed, or damaged. The answers were stored here in 2026. *)
+
+CONST Count* = 450; Edges* = 123;
+
+TYPE
+  (* tree and events are what XML and XML.Reader should read, as Main writes it, or "refused". *)
+  Case* = RECORD document*, tree*, events*: STRING END;
+
+  (* Whether the character can start a name, be inside one, and be in a text. *)
+  Edge* = RECORD code*: INTEGER; starts*, inside*, allowed*: BOOLEAN END;
+
+PROCEDURE Set(VAR c: Case; document, tree, events: STRING);
+BEGIN c.document := document; c.tree := tree; c.events := events
+END Set;
+
+PROCEDURE Get0(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<\u{e9}t\u{e9}><a  \n ></a ></\u{e9}t\u{e9}> <!--\n=?=-->",
+      "0|(%c3%a9t%c3%a9|1:1|(a|1:6|)|)|C%0a=?=|2:15",
+      "0|(%c3%a9t%c3%a9|(a|)|)|C%0a=?=")
+  | 1: Set(c, "<\u{6f22}><xm&#xD800;x\txmlns:p='urn&#00000000058;two'\tb='a \u{e000}-='><!--\u{e9}\u{6f22}--></xmlx\t><title  \n xmlx=\"\"><!--\u{85}]a\u{1f600}-->]]&#x3e;3e;'<![CDATA[&\"\u{1f600}\u{1f600}]]>\r &#061;</title><?xml-stylesheetxmlns:p=\"urn:one\"\u{10000}\u{2028}-?><!--\u{1f600}\u{e9}=--></\u{6f22}><?xml-stylesheet  \n \u{e000}a>?><!--\u{2028}-->",
+      "refused",
+      "refused")
+  | 2: Set(c, "<!--a<![CDATA[\u{fffd}--><!--&--><XML\na\u{301}  \n =\"\u{d7ff}\"/>\n ",
+      "0|Ca<![CDATA[%ef%bf%bd|1:1|C&|1:19|(XML|@a%cc%81|=%ed%9f%bf|1:27|)",
+      "0|Ca<![CDATA[%ef%bf%bd|C&|(XML|@a%cc%81|=%ed%9f%bf|)")
+  | 3: Set(c, "<!--\t\"\u{fffd}--><a/>\n",
+      "0|C%09\"%ef%bf%bd|1:1|(a|1:11|)",
+      "0|C%09\"%ef%bf%bd|(a|)")
+  | 4: Set(c, "<?xml version\r\n=\"1.9\"  \n <!DOCTYPE a [ ]>tandalone=\"yes\" ?><!----><\u{e9}t\u{e9}\r\n></\u{e9}t\u{e9}  \n ><?xml-stylesheet a]\u{d7ff} =?>",
+      "refused",
+      "refused")
+  | 5: Set(c, "<?xml\nversion='1.0'  \n en<![CDATA[\n'UTF-8'?><\u{6f22}  \n title='&#x3c;'/>",
+      "refused",
+      "refused")
+  | 6: Set(c, "<?xml-stylesheet &?><_  \n xml:xmlx=\"&#x26; \"\rxmlns=''><xmlx>>\t<![CDATA[\r\n ]]>&lt;\t\"></xmlx>b-<a xml:\u{e9}t\u{e9}\t='\u{10ffff}\u{6f22}' xml:XML\n=\"\"\txml:x-y.z_1=\r\n'\t\u{e000}'/>\u{85}]]]]</_>",
+      "0|Pxml-stylesheet|=&|1:1|(_|@{http://www.w3.org/XML/1998/namespace}xmlx|=&%20|1:21|(xmlx|3:10|T>%09%0a%20<%09\">|3:16|)|Tb-|4:19|(a|@{http://www.w3.org/XML/1998/namespace}%c3%a9t%c3%a9|=%f4%8f%bf%bf%e6%bc%a2|@{http://www.w3.org/XML/1998/namespace}XML|=|@{http://www.w3.org/XML/1998/namespace}x-y.z_1|=%20%ee%80%80|4:21|)|T%c2%85]]]]|6:7|)",
+      "0|Pxml-stylesheet|=&|(_|@xml:xmlx|=&%20|@xmlns|=|(xmlx|T>%09%0a%20<%09\">|)|Tb-|(a|@xml:%c3%a9t%c3%a9|=%f4%8f%bf%bf%e6%bc%a2|@xml:XML|=|@xml:x-y.z_1|=%20%ee%80%80|)|T%c2%85]]]]|)")
+  | 7: Set(c, "<?xml version=  \n '1.0'\tencoding=\r'utf-8'?><?\u{e9} \u{85}?><b\r\n><?xml-stylesheet\n&??>\u{85}<![CDATA[<\t\u{d7ff}\u{7f}\u{d7ff}\"]]>]]\u{e9}&#62;&#xd7ff;&#00000000]098;]\u{85}<![CDATA[]]]>&#00000000063;<![CDATA[]]></b>\t",
+      "refused",
+      "refused")
+  | 8: Set(c, "<&?xml-styxmlns:p=\"urn:one\"esheet \u{85}-\u{e000} \u{10000}?><x-y.z_1\r<!<?xml-stylesheet  \n ??></x-y.z_1 >",
+      "refused",
+      "refused")
+  | 9: Set(c, "\n<!DOCTYPE\tx-y.z_1><!--\u{2028}\u{1f600}\n--><?xml-stylesheet  \n -?><a\r\nxmlns:p=\"urn:one\" xmlns:q='urn:one'/>",
+      "0|C%e2%80%a8%f0%9f%98%80%0a|2:19|Pxml-stylesheet|=-|3:4|(a|4:5|)",
+      "0|C%e2%80%a8%f0%9f%98%80%0a|Pxml-stylesheet|=-|(a|@xmlns:p|=urn:one|@xmlns:q|=urn:one|)")
+  | 10: Set(c, "<?xml veversion=\"1.9\"  \n encoding='UTF-8'?> <a/> \n",
+      "refused",
+      "refused")
+  | 11: Set(c, "<?xml\r\nversion='1.0' standalone=\"yes\"?> <xmlx><!--'\u{e000}&\"\r--><><!--\u{e000}a\u{85}\u{1f600}--><![CDATA['>-\u{10000}]]>>></xmlx>",
+      "refused",
+      "refused")
+  | 12: Set(c, "<!--\u{e9}\u{e9}=\u{1f600} ]-->\t<x-y.z_1 b=\"b?]\u{d7ff}\u{e000}\">]]<![CDATA[\t] \r]]><![CDATA[\u{7f} &]]><![CDATA[\"&\u{d7ff}\u{85}]]]>]]]]&#62;</x-y.z_1 >",
+      "0|C%c3%a9%c3%a9=%f0%9f%98%80%20]|1:1|(x-y.z_1|@b|=b?]%ed%9f%bf%ee%80%80|1:15|T]]%09]%20%0a%7f%20&\"&%ed%9f%bf%c2%85]]]]]>|1:34|)",
+      "0|C%c3%a9%c3%a9=%f0%9f%98%80%20]|(x-y.z_1|@b|=b?]%ed%9f%bf%ee%80%80|T]]%09]%20%0a%7f%20&\"&%ed%9f%bf%c2%85]]]]]>|)")
+  | 13: Set(c, "<\u{e9}t\u{e9}\ra=\r\n\"&#x01f600;\u{6f22}\u{85}&\"\txmlx=\r\n\"\n=\" title=\r'\t\u{e000}'/>",
+      "refused",
+      "refused")
+  | 14: Set(c, "<?xml\rversion=\"1.1\"?><\u{6f22}\r\n/><!--]]>>\u{10000}\u{e000}--><?a\r\u{10000} \u{6f22}=?>",
+      "0|(%e6%bc%a2|2:16|)|C]]>>%f0%90%80%80%ee%80%80|3:3|Pa|=%f0%90%80%80%20%e6%bc%a2=|3:16",
+      "0|(%e6%bc%a2|)|C]]>>%f0%90%80%80%ee%80%80|Pa|=%f0%90%80%80%20%e6%bc%a2=")
+  | 15: Set(c, " \t<a\u{301}/><!-- \u{6f22}\u{2028}\u{d7ff}\r\nb--><!-- ]&-->",
+      "0|(a%cc%81|1:3|)|C%20%e6%bc%a2%e2%80%a8%ed%9f%bf%0ab|1:8|C%20]&|2:5",
+      "0|(a%cc%81|)|C%20%e6%bc%a2%e2%80%a8%ed%9f%bf%0ab|C%20]&")
+  | 16: Set(c, "<;-- \u{1f600}-\u{85}\u{2028}-->\r<title/><?\u{e9}\r?\u{6f22}-?>",
+      "refused",
+      "refused")
+  | 17: Set(c, "<?xml\r\nversion=\t\"1.0\"?><a\u{301} xml:c=\"?b\"></a\u{301}><?\u{e9}\n\u{e000}\u{e000}\u{7f}\r\n'a?>\r",
+      "0|(a%cc%81|@{http://www.w3.org/XML/1998/namespace}c|=?b|2:17|)|P%c3%a9|=%ee%80%80%ee%80%80%7f%0a'a|2:37",
+      "0|(a%cc%81|@xml:c|=?b|)|P%c3%a9|=%ee%80%80%ee%80%80%7f%0a'a")
+  | 18: Set(c, "<?xml version\r=\r\"1.0\"\rencoding=\"utf-8\"\r\nstandalone='yes'?><XML/><?a  \n -<\u{1f600}\u{85}\"?>",
+      "0|(XML|5:19|)|Pa|=-<%f0%9f%98%80%c2%85\"|5:25",
+      "0|(XML|)|Pa|=-<%f0%9f%98%80%c2%85\"")
+  | 19: Set(c, "<!--b\u{6f22}\r\n\u{e9}-->\t<c><_\r]]xmlns:p='urn:on&#x065;'>><a\u{301}></a\u{301}>&#128512;\u{10ffff}>-]]</_\n></c\t>  \n ",
+      "refused",
+      "refused")
+  | 20: Set(c, " --> \n \t<\u{e9}t\u{e9} /><\u{0}-- -->",
+      "refused",
+      "refused")
+  | 21: Set(c, "<?\u{e9}\r\nb\u{85}\n?> <b\t>>]]\u{fffd}]]</b><!--\u{85}\u{e9} -->",
+      "0|P%c3%a9|=b%c2%85%0a|1:1|(b|3:4|T>]]%ef%bf%bd]]|3:8|)|C%c2%85%c3%a9%20|3:18",
+      "0|P%c3%a9|=b%c2%85%0a|(b|T>]]%ef%bf%bd]]|)|C%c2%85%c3%a9%20")
+  | 22: Set(c, "<?xml\nversion  \n =\"1.0\"  \n encoding=\"UTF-8\"\tstandalone='no'?><!----><XML\nxml:_ p:a=\"1\" '  \n XML\r\n='&#60;'>>>]]]<?xml-stylesheet =\"\u{1f600} a?><c></c></XML\r><!-->a&]-->",
+      "refused",
+      "refused")
+  | 23: Set(c, "<c\r\nxmlns:q=\"http://x.examp/?a=1&#00000000038;b&#61;2\"><!--\n\u{6f22}?--></c\n><!--\u{85}-->",
+      "0|(c|1:1|C%0a%e6%bc%a2?|2:52|)|C%c2%85|4:2",
+      "0|(c|@xmlns:q|=http://x.examp/?a=1&b=2|C%0a%e6%bc%a2?|)|C%c2%85")
+  | 24: Set(c, "\r\n<!--\t--><_\rxml:title =\"&#x026;&#x22;\u{7f} \r\r\n\"\nxml:_=']-\u{6f22}\u{1f600}\u{fffd}\u{85}'>]&#032;<!--\u{7f}--></_><?a >\u{10000}\u{e9}\u{10ffff}<\u{2028}?><?\u{e9} &-?>",
+      "0|C%09|2:1|(_|@{http://www.w3.org/XML/1998/namespace}title|=&\"%7f%20%20%20|@{http://www.w3.org/XML/1998/namespace}_|=]-%e6%bc%a2%f0%9f%98%80%ef%bf%bd%c2%85|2:9|T]%20|6:16|C%7f|6:23|)|Pa|=>%f0%90%80%80%c3%a9%f4%8f%bf%bf<%e2%80%a8|6:35|P%c3%a9|=&-|6:47",
+      "0|C%09|(_|@xml:title|=&\"%7f%20%20%20|@xml:_|=]-%e6%bc%a2%f0%9f%98%80%ef%bf%bd%c2%85|T]%20|C%7f|)|Pa|=>%f0%90%80%80%c3%a9%f4%8f%bf%bf<%e2%80%a8|P%c3%a9|=&-")
+  END
+END Get0;
+
+PROCEDURE Get1(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<!-------><?<!DOCTYPE a [ ]>mlx><!--\u{e9}]\"--><?\u{e9} \u{7f}\u{85}\u{10000}?><xmlx xmlns= ''/><?xml-stylesheet\n>?></xmlx>",
+      "refused",
+      "refused")
+  | 1: Set(c, "<?xml v\u{85}ersion= '=.1' encoding= 'utf-8'?><?a  \n \u{d7ff}]-\t<!DOCTYPE a SYSTEM \"s\"><a\u{301}/><?a\t\u{e000}<\u{d7ff}a >?>",
+      "refused",
+      "refused")
+  | 2: Set(c, "<?xml\r\nversion=\"1.0\"?><!--\u{10ffff}?\u{1f600}\u{d7ff}-->\t<a\u{301}/> <?\u{e9}\n\u{7f}\u{fffd}\u{d7ff}\u{fffd}?>",
+      "0|C%f4%8f%bf%bf?%f0%9f%98%80%ed%9f%bf|2:16|(a%cc%81|2:28|)|P%c3%a9|=%7f%ef%bf%bd%ed%9f%bf%ef%bf%bd|2:34",
+      "0|C%f4%8f%bf%bf?%f0%9f%98%80%ed%9f%bf|(a%cc%81|)|P%c3%a9|=%7f%ef%bf%bd%ed%9f%bf%ef%bf%bd")
+  | 3: Set(c, "<?xml\r\nversion = \"1.\u{e9}tandalone='no'?>\n<title\t>\u{10000}\u{d7ff}>&#093;&#00000000093;<?b\tb\u{e9}b?></title><!--\u{7f}  -->",
+      "refused",
+      "refused")
+  | 4: Set(c, "<?\u{e9}\r\"?><?xm-l-stylesheet \u{10000}&\u{e000}\"\u{10ffff}?><p:XML\nxmlns:p =\"urn:tw&#x06f;\"></p:XML><!--\u{10ffff}\r& \u{1f600}\u{6f22}-->",
+      "0|P%c3%a9|=\"|1:1|Pxm-l-stylesheet|=%f0%90%80%80&%ee%80%80\"%f4%8f%bf%bf|2:4|({urn:two}XML|2:29|)|C%f4%8f%bf%bf%0a&%20%f0%9f%98%80%e6%bc%a2|3:34",
+      "0|P%c3%a9|=\"|Pxm-l-stylesheet|=%f0%90%80%80&%ee%80%80\"%f4%8f%bf%bf|(p:XML|@xmlns:p|=urn:two|)|C%f4%8f%bf%bf%0a&%20%f0%9f%98%80%e6%bc%a2")
+  | 5: Set(c, "<?xml\rversion='1.9'\nstandalone=\"no\"?><a\r\nxmlns:p=\"urn:&#111;ne\"\rXML='\r\u{1f600}\u{10000}'><p:a/><![CDATA[]'\t\u{10000}\u{1f600}\"]]>&#x000000000E000;] ]]]</a><!--\nb-->\r\n",
+      "0|(a|@XML|=%20%f0%9f%98%80%f0%90%80%80|3:18|({urn:one}a|6:5|)|T]'%09%f0%90%80%80%f0%9f%98%80\"%ee%80%80]%20]]]|6:20|)|C%0ab|6:55",
+      "0|(a|@xmlns:p|=urn:one|@XML|=%20%f0%9f%98%80%f0%90%80%80|(p:a|)|T]'%09%f0%90%80%80%f0%9f%98%80\"%ee%80%80]%20]]]|)|C%0ab")
+  | 6: Set(c, "<!--\t\r\n\t\u{d7ff}=--><xmlx:\u{e9}t\u{e9}\rxmlns:xmlx='h&#x74;tp://x.example&#x2f;?&#x61;=1&a<a>b=2'\txmlns='&#000000000104;t&#x00000000074;p://x.example/?a=1&amp;b=2'></xmlx:\u{e9}t\u{e9}><!-->\u{7f}--> ",
+      "refused",
+      "refused")
+  | 7: Set(c, "<<a>_/><!--&'\u{e000}\"]->",
+      "refused",
+      "refused")
+  | 8: Set(c, "<?xml  \n version=\"1.0\" encoding='Utf-8' standalone='yes'?>\r <xmlx ><!---\"\r\n--></xmlx\t>",
+      "0|(xmlx|3:2|C-\"%0a|3:9|)",
+      "0|(xmlx|C-\"%0a|)")
+  | 9: Set(c, "<!--b\u{fffd}\u{fffd}\u{1f600}?\u{d7ff}--> <title\nx-y.z_&#1\r\n=\"b&nbsp;\r\u{85}\u{e000}] \"><?xml-stylesheet ?></title\r>",
+      "refused",
+      "refused")
+  | 10: Set(c, "<?xml version  \n =\"1.9\" encoding='UTF-8'\t?><!--\r\n]--><a>>]]]&#62<!DOCTYPE a [ ]>>>&#93;&#x0000000005d;<![CDATA[\u{e000}-'\"]]><xmlx><?b b&\"\u{e000}\u{d7ff}?></xmlx></a ><!--\r--><?b \u{10000}\u{e9}\u{85}' ?>",
+      "refused",
+      "refused")
+  | 11: Set(c, "<?xml\nversion\n='1.9' encoding =\"utf-8\" standalone=\n'no' ?><!--\r\u{85}\u{10ffff}--><!--]\u{fffd}--><\u{e9}t\u{e9}\n></\u{e9}t\u{e9} ><!--b-->",
+      "0|C%0a%c2%85%f4%8f%bf%bf|4:8|C]%ef%bf%bd|5:6|(%c3%a9t%c3%a9|5:15|)|Cb|6:9",
+      "0|C%0a%c2%85%f4%8f%bf%bf|C]%ef%bf%bd|(%c3%a9t%c3%a9|)|Cb")
+  | 12: Set(c, "&amp;?xml\r\nversion=\"1.0\"?><p:x-y.z_1 xmlns:p\t='http://x&#46;e&#120;ample=1&#x26;b=2' xmlns= 'urn:one'/><?a >\r-?><?b  \n b\t\u{2028} ]?>",
+      "refused",
+      "refused")
+  | 13: Set(c, "<!xml:-\"<<\u{10ffff}\u{10000}&--><!--\u{1f600}--><xmlx xmlns:q\t=\"urn:on&#000000000101;\" c\t=\r\"\u{7f}=\u{e000}\u{10ffff}&#00000000098;\u{10000}\"/>",
+      "refused",
+      "refused")
+  | 14: Set(c, "<?xml version=\"1.1\"  \n encoding  \n =\"Utf-8\" standalone=\"yes\"?>  \n \t<a>]]<![CDATA[\u{7f}]]></a><!---\u{d7ff}\u{e000}\u{2028}--><!--\t\u{e9}\t?&\u{2028}-->",
+      "0|(a|4:3|T]]%7f|4:6|)|C-%ed%9f%bf%ee%80%80%e2%80%a8|4:25|C%09%c3%a9%09?&%e2%80%a8|4:36",
+      "0|(a|T]]%7f|)|C-%ed%9f%bf%ee%80%80%e2%80%a8|C%09%c3%a9%09?&%e2%80%a8")
+  | 15: Set(c, "<?\u{e9}?><x-y.zy.z_1/>",
+      "0|P%c3%a9|=|1:1|(x-y.zy.z_1|1:6|)",
+      "0|P%c3%a9|=|(x-y.zy.z_1|)")
+  | 16: Set(c, "  \n  <\u{e9}t\u{e9}\tx&#x00000000026;?\u{d7ff}\"/><?a?>",
+      "refused",
+      "refused")
+  | 17: Set(c, "<a\r\nxmlns:p='http://x.exa&#109;ple/?a=1&#38;b=2' xmlns\n=\r'' />",
+      "0|(a|1:1|)",
+      "0|(a|@xmlns:p|=http://x.example/?a=1&b=2|@xmlns|=|)")
+  | 18: Set(c, "\t<!----><\u{e9}t\u{e9}><!\u{e9}t\u{e9}><!--=\u{e000}=a\u{e9}\"--></\u{e9}t\u{e9}><!----> ",
+      "refused",
+      "refused")
+  | 19: Set(c, "<?xml\nversion='1.9'\n'1.9'\nencoding='utf-8' standalone<!DOCTYPE a [ ]> \n ?><a\nx-y.z_1='&#x03F;'/><?a?>",
+      "refused",
+      "refused")
+  | 20: Set(c, "<?xml version=\"1.9\"?><?a  \n >'\t\u{1f600} ]?><!--\u{d7ff}?\u{2028}\u{85}\u{85}\u{fffd}--><c\r\n>]&#93;b\u{d7ff}</c\r>",
+      "0|Pa|=>'%09%f0%9f%98%80%20]|1:22|C%ed%9f%bf?%e2%80%a8%c2%85%c2%85%ef%bf%bd|2:10|(c|2:23|T]]b%ed%9f%bf|3:2|)",
+      "0|Pa|=>'%09%f0%9f%98%80%20]|C%ed%9f%bf?%e2%80%a8%c2%85%c2%85%ef%bf%bd|(c|T]]b%ed%9f%bf|)")
+  | 21: Set(c, "<?xml\rversion='1.0'\tencod a=\"1\"ing=\r\"UTF-8\"  \n standalone=\"no\"?><?xml-stylesheet?><title\n\u{e9}t\u{e9}=' =\n\u{85}>'\txml:b =  \n '\u{d7ff}&#x26;\r\r\n'\r\n><!--\u{10ffff}\r\nb-]--></title><?b\rb\u{e9}?>",
+      "refused",
+      "refused")
+  | 22: Set(c, "<XML \u{6f22}=\"\u{fffd}\"><c]]>\r&#00000000093;&#093;>&#00000000093;\u{1f600}</c></XML><!--]\u{d7ff}\u{10ffff}--><?b\t?>",
+      "refused",
+      "refused")
+  | 23: Set(c, "\r\n<title >>\u{fffd}&#133;]&#061;</title>",
+      "0|(title|2:1|T>%ef%bf%bd%c2%85]=|2:9|)",
+      "0|(title|T>%ef%bf%bd%c2%85]=|)")
+  | 24: Set(c, "\n<!DOC xmlx\r\n><XML/> ",
+      "refused",
+      "refused")
+  END
+END Get1;
+
+PROCEDURE Get2(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<?xm\rrsion='1.0'\r\nencoding=\"UTF-8\" standalone\r\n='no'?><XML\r\nxmlns:p=\"urn:\rne\"/>",
+      "0|Pxm|=rsion='1.0'%0aencoding=\"UTF-8\"%20standalone%0a='no'|1:1|(XML|4:8|)",
+      "0|Pxm|=rsion='1.0'%0aencoding=\"UTF-8\"%20standalone%0a='no'|(XML|@xmlns:p|=urn:%20ne|)")
+  | 1: Set(c, "\n<!--\u{fffd}\n'--><XML></XML\r>\r\n",
+      "0|C%ef%bf%bd%0a'|2:1|(XML|3:5|)",
+      "0|C%ef%bf%bd%0a'|(XML|)")
+  | 2: Set(c, "<title><a\u{301}\rxmlns:p='http:&#47;/x.exampl&#101;/?a=101;/?a=1&amp;b=2'/></title><!--b -->\r",
+      "0|(title|1:1|(a%cc%81|1:8|)|)|Cb%20|2:67",
+      "0|(title|(a%cc%81|@xmlns:p|=http://x.example/?a=101;/?a=1&b=2|)|)|Cb%20")
+  | 3: Set(c, "<?xml\nversion=\"1.0\" encoding=\"utf-8\"?>\r\n<\u{e9}t\u{e9}><![CDATA[]--]]>\u{6f22}]]]]]]]\n</\u{e9}t\u{e9}>\r\n\r",
+      "0|(%c3%a9t%c3%a9|3:1|T]--%e6%bc%a2]]]]]]]%0a|3:15|)",
+      "0|(%c3%a9t%c3%a9|T]--%e6%bc%a2]]]]]]]%0a|)")
+  | 4: Set(c, "\t<xmlx:x-y.z_1\nxmlx:x-y.z_1=\"-\" xmlns:xmlx=\"http:&#47;/x&#46;example/?a=&#x31;&#x00000000026;b=2\"><!--\"--></xmlx:x-y.z_1>\r<?xml-stylesheet\r\n]a\n\u{2028}\u{d7ff}\u{6f22}?>",
+      "0|({http://x.example/?a=1&b=2}x-y.z_1|@{http://x.example/?a=1&b=2}x-y.z_1|=-|1:2|C\"|2:84|)|Pxml-stylesheet|=]a%0a%e2%80%a8%ed%9f%bf%e6%bc%a2|3:1",
+      "0|(xmlx:x-y.z_1|@xmlx:x-y.z_1|=-|@xmlns:xmlx|=http://x.example/?a=1&b=2|C\"|)|Pxml-stylesheet|=]a%0a%e2%80%a8%ed%9f%bf%e6%bc%a2")
+  | 5: Set(c, "<?xml\nversion=\"1.1\"\n?><!--\r\n\"]\"]\u{1f600}&--><\u{e9}t\u{e9}><![CDATA[b]]><![CDATA[=?]]></\u{e9}t\u{e9}>\t\r\n",
+      "0|C%0a\"]\"]%f0%9f%98%80&|3:3|(%c3%a9t%c3%a9|4:10|Tb=?|4:24|)",
+      "0|C%0a\"]\"]%f0%9f%98%80&|(%c3%a9t%c3%a9|Tb=?|)")
+  | 6: Set(c, "'<_/><?a  \n \u{7f}?>\n",
+      "refused",
+      "refused")
+  | 7: Set(c, "<?xml\rversion='1.0' encoding= 'utf-8'?> <!-- <a\u{85}--><a\r><?\u{e9}?></a\r\n><!-->??\r\u{e9}\r\n-->",
+      "0|C%20<a%c2%85|2:35|(a|2:46|P%c3%a9|=|3:2|)|C>??%0a%c3%a9%0a|4:2",
+      "0|C%20<a%c2%85|(a|P%c3%a9|=|)|C>??%0a%c3%a9%0a")
+  | 8: Set(c, "]]c><\u{6f22}\r\nxmlns:q='urn:one'\txmlns=\r\n\"htt.exam&.exam&#112;le/?a=1&#x00000000026;b=2\"\rxmlns:xmlx =\t\"http://x.&#101;xample&#047;?a=1&#x26;b=2\"/></c>",
+      "refused",
+      "refused")
+  | 9: Set(c, "<?xml\r\nversi<p:a/>n='1.9'?><?\u{e9}\r=\u{fffd}\u{2028}a<]?>\r\n<t\u{85}tle\r/> ",
+      "refused",
+      "refused")
+  | 10: Set(c, "<?xml version=\"1.0\"?> <\u{e9}t\u{e9}>\r<!--\u{85}\u{e000}\r=]=--></\u{e9}t\u{e9}>\t<!-->-->",
+      "0|(%c3%a9t%c3%a9|1:23|T%0a|1:28|C%c2%85%ee%80%80%0a=]=|2:1|)|C>|3:14",
+      "0|(%c3%a9t%c3%a9|T%0a|C%c2%85%ee%80%80%0a=]=|)|C>")
+  | 11: Set(c, "<?xml\rversion='1.1'-><x-y.z_1 xmlns\t= 'urn:two'>&#x5D;&#00000000093;]]<b  \n xml:\u{6f22}  \n = ' ]b'\n/><b/></x-y.z_1 ><!--\u{d7ff}a<\u{1f600}a\u{85}--><!---->",
+      "refused",
+      "refused")
+  | 12: Set(c, "<_ xml:b? \n =\r\n']->\u{85}\u{7f}\u{7f}'><?\u{e9} \u{e9}\u{fffd}\u{e9}?><_  \n xmlns=\"\"\r/></_><?a?><?a?>",
+      "refused",
+      "refused")
+  | 13: Set(c, "<?xml version=\"1.0\"?><c>]]&#00000000062;\u{e9}]]]\u{e000}<?xml-stylesheet\r\n-?><?xml-stylesheet\r><\n?><x-y.z_1\r\nxmlns=\"urn:one\"></x-y.z_1></c>\n",
+      "0|(c|1:22|T]]>%c3%a9]]]%ee%80%80|1:25|Pxml-stylesheet|=-|1:46|Pxml-stylesheet|=><%0a|2:4|({urn:one}x-y.z_1|4:3|)|)",
+      "0|(c|T]]>%c3%a9]]]%ee%80%80|Pxml-stylesheet|=-|Pxml-stylesheet|=><%0a|(x-y.z_1|@xmlns|=urn:one|)|)")
+  | 14: Set(c, "<?b?><!----><t\u{fffe}tle/>\n<!--\r\n?\u{10ffff}-->",
+      "refused",
+      "refused")
+  | 15: Set(c, "<?xml version\r\n='1.0'?><!-- --><c\rxm\t:title=\"&#60;\u{fffd}\t\"/><?a  \n \u{7f}a?> ",
+      "refused",
+      "refused")
+  | 16: Set(c, "<?\u{e9}\r\u{e9}\u{2028}<\"?><!-- \u{6f22}\u{2028}]--><b xml:title= '->?'\r\n>]]]&#x0000000003E;&#233;&#x0000000005d;&#x5d;]&#x05D;&#093;\u{2028}<!--\u{10ffff}\u{2028}\t\t\u{d7ff}<--></b>",
+      "0|P%c3%a9|=%c3%a9%e2%80%a8<\"|1:1|C%20%e6%bc%a2%e2%80%a8]|2:7|(b|@{http://www.w3.org/XML/1998/namespace}title|=->?|2:18|T]]]>%c3%a9]]]]]%e2%80%a8|3:2|C%f4%8f%bf%bf%e2%80%a8%09%09%ed%9f%bf<|3:62|)",
+      "0|P%c3%a9|=%c3%a9%e2%80%a8<\"|C%20%e6%bc%a2%e2%80%a8]|(b|@xml:title|=->?|T]]]>%c3%a9]]]]]%e2%80%a8|C%f4%8f%bf%bf%e2%80%a8%09%09%ed%9f%bf<|)")
+  | 17: Set(c, "?a\t\u{fffd}\u{0}?\u{6f22}?>\n<XML/>",
+      "refused",
+      "refused")
+  | 18: Set(c, "<?xml\r\nversion='1.0' encoding= \"UTF-8\"  \n standalone=\n\"yes\"\r?><XML\r\n_\r=\r'? &#x3C;\"\r\n'/> \r\n",
+      "0|(XML|@_|=?%20<\"%20|5:3|)",
+      "0|(XML|@_|=?%20<\"%20|)")
+  | 19: Set(c, "<?xml\rversion='1.0'  \n standalone='no'?><!DOCTYPE c PUBLIC\r\n\"-//W3C//DTD X'1.0//EN\" \"http://x/\">\r<!--<\u{e000}\u{10ffff}\t\t--><XML/><!--]\u{85}b-->",
+      "0|C<%ee%80%80%f4%8f%bf%bf%09%09|5:1|(XML|5:13|)|C]%c2%85b|5:19",
+      "0|C<%ee%80%80%f4%8f%bf%bf%09%09|(XML|)|C]%c2%85b")
+  | 20: Set(c, "<?xml\tversion=\n\"1.9\"?>&#0;\u{e9}t\u{e9}><?a?></\u{e9}t\u{e9} > ",
+      "refused",
+      "refused")
+  | 21: Set(c, "<!--<-!--<--> <c></c>",
+      "refused",
+      "refused")
+  | 22: Set(c, "<?xml\nversion=\t'1.9'  \n encoding='Utf-8' ?><a\u{301}\rxml:x-y.z_1='a &#00000000060;\u{7f}&#x03C;]' title=\"\u{e000}=\u{1f600}\u{7f}'\"\r\nxml:\u{6f22}=\"\u{2028}a\r&#061;aa\"><!--\n\u{e9}]\u{85}--></a\u{301}><?a\r?a\u{e9}?\u{2028}\u{10000}?><!--- \u{1f600}\r\n-->",
+      "0|(a%cc%81|@{http://www.w3.org/XML/1998/namespace}x-y.z_1|=a%20<%7f<]|@title|=%ee%80%80=%f0%9f%98%80%7f'|@{http://www.w3.org/XML/1998/namespace}%e6%bc%a2|=%e2%80%a8a%20=aa|3:21|C%0a%c3%a9]%c2%85|6:11|)|Pa|=?a%c3%a9?%e2%80%a8%f0%90%80%80|7:12|C-%20%f0%9f%98%80%0a|8:9",
+      "0|(a%cc%81|@xml:x-y.z_1|=a%20<%7f<]|@title|=%ee%80%80=%f0%9f%98%80%7f'|@xml:%e6%bc%a2|=%e2%80%a8a%20=aa|C%0a%c3%a9]%c2%85|)|Pa|=?a%c3%a9?%e2%80%a8%f0%90%80%80|C-%20%f0%9f%98%80%0a")
+  | 23: Set(c, "<?xml\nversion='1.0'\r\nencoding=\"Utf-8\"?><!----><?a\t\u{85}\t?><!DOCTYPE\ntOCTYPE\ntitle><a\u{301} xmlns= \"urn:two\"></a\u{301} ><!--b-\u{fffd}]\r\n-->",
+      "refused",
+      "refused")
+  | 24: Set(c, "\t<!DOCTYPE a>?xml-stylesheet  \n \u{2028}\u{6f22}\u{6f22}<?><q:\u{6f22}\nxmlns:q= \"&#x00000000068;&#x074;tp://x.e&#120;am&#000000000112;le/?a=&#49;&#x00000000026;&#x00000000062;=2\"><!--  ] -->&lt;\u{7f}<![CDATA[]]>>]\u{1f600}&#093;<!-->\u{e000}\u{85}=--></q:\u{6f22}><!--\u{10000}\u{10ffff}--> ",
+      "refused",
+      "refused")
+  END
+END Get2;
+
+PROCEDURE Get3(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<?xml version=\"1.9\" encoding=  \n 'UTF-8'?><?xml-stylesheet  \n b\n\t\u{10000}?><_\nxmlns= '&#0117;rn:tw&#x0000000006F;'>]]]]]]&#62;]]]</_>",
+      "0|Pxml-stylesheet|=b%0a%09%f0%90%80%80|2:11|({urn:two}_|4:5|T]]]]]]>]]]|5:38|)",
+      "0|Pxml-stylesheet|=b%0a%09%f0%90%80%80|(_|@xmlns|=urn:two|T]]]]]]>]]]|)")
+  | 1: Set(c, "<!--?xml\nversion=  \n \"1.0\" encoding='utf-8'?><\u{e9}t\u{e9}\rxml:c\r\n= \"&#x00000000062;\"\r\nxmlns:q=\"urn:two\"/><?\u{e9} \u{7f}\u{e000}\u{fffd}?> ",
+      "refused",
+      "refused")
+  | 2: Set(c, "<!-- ]\r\n--><a\u{301}><![CDATA[\u{e000}&]]>\u{e9}]]\r\u{d7ff}<!--=\u{6f22}&-&=--><!--\u{fffd}--><\u{6f22}--\u{fffd}--><\u{6f22}\r\n></\u{6f22} >&#x26;&lt;]&#x00000000026;]]<!----><!-->'\u{2028}\u{e9}--><xmlx x-y \"\u{2028}\u{e000}\"></xmlx><?\u{e9} \u{1f600}\r\n>\u{7f}?></a\u{301} >",
+      "refused",
+      "refused")
+  | 3: Set(c, "<?xml version=\"1.0\" encoding ='UTF-8' standalone='no'\r\n?><?b  \n ?b'?><a>]\u{2028}]]]]\u{10000}>-<!--\u{7f}a\u{e000} \n--></a><?\u{e9}\r\n-<\r\u{7f}?>",
+      "0|Pb|=?b'|2:3|(a|3:7|T]%e2%80%a8]]]]%f0%90%80%80>-|3:10|C%7fa%ee%80%80%20%0a|3:19|)|P%c3%a9|=-<%0a%7f|4:8",
+      "0|Pb|=?b'|(a|T]%e2%80%a8]]]]%f0%90%80%80>-|C%7fa%ee%80%80%20%0a|)|P%c3%a9|=-<%0a%7f")
+  | 4: Set(c, "<?xml version=\t<a/>\"1.0\"\r\nencoding=\"utf-8\"\r?><?\u{e9} \u{10000} ]'\u{10ffff}\"?><!-->\"\u{e9}>& --><!DOCTYPE\t_\r\n>\r\n<\u{6f22} \u{e9}t\u{e9}=\r\n'&#x0000000007F;\u{1f600}'\r\nxml:XML='&#x027;\r>\u{6f22}&amp;'\r\n/><!--a-->",
+      "refused",
+      "refused")
+  | 5: Set(c, "<!--\n-\u{fffd}\"]--><\u{6f22}\r\nXML='&#x00000000027;\"' xml:<!--\r\u{10000}-->  \n ",
+      "refused",
+      "refused")
+  | 6: Set(c, "<?xml\r\nversion=\r\"1.1\"?><c\txml:_=\" \u{6f22}\u{7f}\" \u{6f22}='\u{10000}a\u{10000}'  \n xmlns:xmlx='&#x068;ttp://x.example/&#x03F;a=1&#x00000000026;b=2' xmlx:_ =  \n ']=ab\u{1f600}'></c>",
+      "0|(c|@{http://www.w3.org/XML/1998/namespace}_|=%20%e6%bc%a2%7f|@%e6%bc%a2|=%f0%90%80%80a%f0%90%80%80|@{http://x.example/?a=1&b=2}_|=]=ab%f0%9f%98%80|3:8|)",
+      "0|(c|@xml:_|=%20%e6%bc%a2%7f|@%e6%bc%a2|=%f0%90%80%80a%f0%90%80%80|@xmlns:xmlx|=http://x.example/?a=1&b=2|@xmlx:_|=]=ab%f0%9f%98%80|)")
+  | 7: Set(c, "<?xml version\n=\"1.9\" standalone=\"yes\"ne=\"yes\"?><p:_ xmlns:p= 'urn:one'  \n xmlns:q=\"&#000000000104;ttp://&#0120;.example/?a=1&amp;b=2\"\r/><!--]]a]--><?\u{e9} b>\u{6f22}\r\n]?>",
+      "refused",
+      "refused")
+  | 8: Set(c, "<?a?><!--\r\n\"&\u{e9}<\r--><XML  \n a\r\n=-->x3c;?'\n>\u{fffd}&#;?'\n>\u{fffd}&#x0000000002D;&#57344;]]</a><?xml-stylesheet  \n \u{2028}?]\u{1f600}?>",
+      "refused",
+      "refused")
+  | 9: Set(c, "<?xml\rversion='1.0'\rencoding=\r\n'UTF-8' standalone=\n'no'?>\r\n<XML  \n ><\u{6f22}\nxml:title=']\"\r\u{6f22}\u{d7ff}>'/></XML >",
+      "0|(XML|6:1|(%e6%bc%a2|@{http://www.w3.org/XML/1998/namespace}title|=]\"%20%e6%bc%a2%ed%9f%bf>|7:3|)|)",
+      "0|(XML|(%e6%bc%a2|@xml:title|=]\"%20%e6%bc%a2%ed%9f%bf>|)|)")
+  | 10: Set(c, "<?xml version\t='1.0'\rencoding=\"Utf-8\"\r\nstandalone= \"yes\"\r\n?><!-- --><q:_ xmlns:q=']rn:two'\tq:b=\"\r\nb\r&#098;\u{1f600}-\"\r\n><![CDATA[< <]]>\"&#x61;<![CDATA[]]>'&#00000000093;&#x5D;]]]]<a\r\n><q:_/><?b\na]?></a><?a \u{d7ff}b \u{e9}?></q:_  \n >  \n <?xml-stylesheet\n\u{10000}''?>",
+      "0|C%20|4:3|({]rn:two}_|@{]rn:two}b|=%20b%20b%f0%9f%98%80-|4:11|T<%20<\"a']]]]]]|7:11|(a|7:61|({]rn:two}_|8:2|)|Pb|=a]|8:8|)|Pa|=%ed%9f%bfb%20%c3%a9|9:9|)|Pxml-stylesheet|=%f0%90%80%80''|11:2",
+      "0|C%20|(q:_|@xmlns:q|=]rn:two|@q:b|=%20b%20b%f0%9f%98%80-|T<%20<\"a']]]]]]|(a|(q:_|)|Pb|=a]|)|Pa|=%ed%9f%bfb%20%c3%a9|)|Pxml-stylesheet|=%f0%90%80%80''")
+  | 11: Set(c, "<xmlx\tXML= '\u{e000}\u{e9}'<![CDATA[  \n xmlns:q=\t'urn:two'><\u{6f22}/></xmlx><?xml-stylesheet \u{1f600}& \u{85}</a>\u{e9}?><!--\u{2028}a\u{10000} -->",
+      "refused",
+      "refused")
+  | 12: Set(c, "<?xml\nversion=\"1.9\"?> <!--\r'b'--><\u{e9}t\u{e9} xml:XML\r=\"\"></\u{e9}t\u{e9}>\r<?b \u{10000}\u{fffd}a]\r?>",
+      "0|C%0a'b'|2:17|(%c3%a9t%c3%a9|@{http://www.w3.org/XML/1998/namespace}XML|=|3:7|)|Pb|=%f0%90%80%80%ef%bf%bda]%0a|5:1",
+      "0|C%0a'b'|(%c3%a9t%c3%a9|@xml:XML|=|)|Pb|=%f0%90%80%80%ef%bf%bda]%0a")
+  | 13: Set(c, "<_><xmlx><&#0;--\nb\u{d7ff}-\u{1f600}--><![CDATA[ aa-=b]]>></xmlx>><![CDATA[]]>]b]]]]</_><?a <\u{d7ff}b?>",
+      "refused",
+      "refused")
+  | 14: Set(c, "<?xml version\n=\"1.0\" encoding\r\n=\"UTF-8\"\rstandalone=\"yes\" ?>  \n <!DOCTYPE\n\u{e9}t\u{e9} PUBLIC\n'a\nb%\"http://x/\"> <b />",
+      "refused",
+      "refused")
+  | 15: Set(c, "<title\t\u{e9}t\u{e9}=\"' &#x5d;b\u{e000}\"\nxml:\u{6f22}=\"&#133;\"><!--\u{85}\u{2028}--></title><?xml-stylesheet?>",
+      "0|(title|@%c3%a9t%c3%a9|='%20]b%ee%80%80|@{http://www.w3.org/XML/1998/namespace}%e6%bc%a2|=%c2%85|1:1|C%c2%85%e2%80%a8|2:16|)|Pxml-stylesheet|=|2:33",
+      "0|(title|@%c3%a9t%c3%a9|='%20]b%ee%80%80|@xml:%e6%bc%a2|=%c2%85|C%c2%85%e2%80%a8|)|Pxml-stylesheet|=")
+  | 16: Set(c, "<?xml version=\t\"1.0\"\nencoding=\r\n\"Utf-8\"?><?xml-stylesheet?>]]><p:\u{e9}t\u{e9}\txmlns:p =\"urn&#58;one\"><!--\u{d7ff}\n<<\u{6f22}\"--><p:a\u{301}  \n a\u{301} =\"\u{e000}\u{10ffff}-&#38;&#x22;]\"><?b\tba\r\u{fffd}\u{fffd}?></p:a\u{301}></p:\u{e9}t\u{e9}>",
+      "refused",
+      "refused")
+  | 17: Set(c, "<?xml version='1.9'\t?><!--?\u{e9}--><_><?a\r?><?\u{e9}?></_><!--\u{1f600}\"\r\n\t-->",
+      "0|C?%c3%a9|1:23|(_|1:32|Pa|=|1:35|P%c3%a9|=|2:3|)|C%f0%9f%98%80\"%0a%09|2:12",
+      "0|C?%c3%a9|(_|Pa|=|P%c3%a9|=|)|C%f0%9f%98%80\"%0a%09")
+  | 18: Set(c, "<!--\u{10000} \u{d7ff}--> <xmlx  \n xml:\u{6f22}='\u{d7ff}&#x20;\u{e9}' ><?b?></xmlx >",
+      "0|C%f0%90%80%80%20%ed%9f%bf|1:1|(xmlx|@{http://www.w3.org/XML/1998/namespace}%e6%bc%a2|=%ed%9f%bf%20%c3%a9|1:12|Pb|=|2:20|)",
+      "0|C%f0%90%80%80%20%ed%9f%bf|(xmlx|@xml:%e6%bc%a2|=%ed%9f%bf%20%c3%a9|Pb|=|)")
+  | 19: Set(c, "<?xml\rversion='1.0'\tencoding='Utf-8'\tstandalone=\t\"no\"?><!--\u{10000}\u{1f600} --><c\txml:_  \n  =\"&#x00000000027;&amp;\n'\"  \n xml:\u{e9}t\u{e9}='a&amp;\t&#00000000060;\u{d7ff}' >]<!--\"--><a><title\r\na='\u{d7ff}&#34;'/></a></c>\t\n",
+      "0|C%f0%90%80%80%f0%9f%98%80%20|2:50|(c|@{http://www.w3.org/XML/1998/namespace}_|='&%20'|@{http://www.w3.org/XML/1998/namespace}%c3%a9t%c3%a9|=a&%20<%ed%9f%bf|2:60|T]|5:36|C\"|5:37|(a|5:45|(title|@a|=%ed%9f%bf\"|5:48|)|)|)",
+      "0|C%f0%90%80%80%f0%9f%98%80%20|(c|@xml:_|='&%20'|@xml:%c3%a9t%c3%a9|=a&%20<%ed%9f%bf|T]|C\"|(a|(title|@a|=%ed%9f%bf\"|)|)|)")
+  | 20: Set(c, "<?xml version=\r\n'1.0'\r<p:a/>ncoding\r\n=\t'utf-8' ?><!DOCTYPE\ta\u{301}><b xml:title=\"\u{7f} &lt;\" xml:xmlx\r=' >?&#38;' ><?b\n]\u{10000}-?>]]</b>",
+      "refused",
+      "refused")
+  | 21: Set(c, "<?xml\nversion\n=\n\"1.9\"\nencoding=\"UTF-8\"?><_><!--\u{e000}\u{10000} --><?\u{e9} -\u{85}a?></_><!--\u{fffd}a\u{2028}\u{7f}\u{10ffff}a-->",
+      "0|(_|5:19|C%ee%80%80%f0%90%80%80%20|5:22|P%c3%a9|=-%c2%85a|5:32|)|C%ef%bf%bda%e2%80%a8%7f%f4%8f%bf%bfa|5:45",
+      "0|(_|C%ee%80%80%f0%90%80%80%20|P%c3%a9|=-%c2%85a|)|C%ef%bf%bda%e2%80%a8%7f%f4%8f%bf%bfa")
+  | 22: Set(c, "<?xml version=\"1.1\" encoding=\"utf-8\"?><xmlx  \n xmlns:xmlx=\r\n'urn:two'>]]]]&#<p:a/>3e;<XMLxml:title='&#xE9;\n\u{fffd}a'&lt;'\" '><!--=\u{fffd}--><xmlx:x-y.z_1\r\nxmlx:_=\"\u{10ffff}\u{10000}&#00000000038;\n\u{fffd}\"><?a?><!--\u{6f22}\r\r\u{85}\u{fffd}]--></xmlx:x-y.z_1></XML\t></xmlx >",
+      "refused",
+      "refused")
+  | 23: Set(c, " <\u{6f22}\r\nxml:ti\u{0}tle=' <![CDATA[]]>&#x3E;&#63;\u{e9}\"]]<\u{6f22}\r/></\u{6f22}\r><!--\u{fffd}'-->",
+      "refused",
+      "refused")
+  | 24: Set(c, "<?b\r\u{fffd}??><xmlx/>",
+      "0|Pb|=%ef%bf%bd?|1:1|(xmlx|2:5|)",
+      "0|Pb|=%ef%bf%bd?|(xmlx|)")
+  END
+END Get3;
+
+PROCEDURE Get4(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<?xml version=\r'1.9'?>\n<a>>\r\n<![CDATA[\u{fffe}#x03e;<![CDATA[\u{e000}\r\n]]><![CDATA[\u{d7ff}-&] ]]></a><?a\na\t?\u{7f}??> ",
+      "refused",
+      "refused")
+  | 1: Set(c, "<?b\r>\r\n?']?><tit'le\r\nc=\"&#01\"  \n _=\n\"\" xml:XML=\t\"-&#x00000000022;]\n\"><\u{e9}t\u{e9}></\u{e9}t\u{e9} >><![CDATA[]]><?b?></title>",
+      "refused",
+      "refused")
+  | 2: Set(c, "<?xml version=  \n '1.1' ?> <a\u{301}\nxml:b=\r\n'\u{7f}&#039;'><xmlx\r\nb\n='\u{1f600}\u{e9}\u{1f600}-\u{1f600}'><?xml-stylesheet?>\t\u{e000}&#x3f;>>\u{1f600}]<title><\u{e9}t\u{e9}></\u{e9}t\u{e9}></title>\u{d7ff} \r\u{fffd}]</xmlx></a\u{301}><?xml-stylesheet\t\u{1f600}<\u{1f600}b?>\n",
+      "0|(a%cc%81|@{http://www.w3.org/XML/1998/namespace}b|=%7f'|2:11|(xmlx|@b|=%f0%9f%98%80%c3%a9%f0%9f%98%80-%f0%9f%98%80|4:11|Pxml-stylesheet|=|6:10|T%09%ee%80%80?>>%f0%9f%98%80]|6:28|(title|6:40|(%c3%a9t%c3%a9|6:47|)|)|T%ed%9f%bf%20%0a%ef%bf%bd]|6:66|)|)|Pxml-stylesheet|=%f0%9f%98%80<%f0%9f%98%80b|7:15",
+      "0|(a%cc%81|@xml:b|=%7f'|(xmlx|@b|=%f0%9f%98%80%c3%a9%f0%9f%98%80-%f0%9f%98%80|Pxml-stylesheet|=|T%09%ee%80%80?>>%f0%9f%98%80]|(title|(%c3%a9t%c3%a9|)|)|T%ed%9f%bf%20%0a%ef%bf%bd]|)|)|Pxml-stylesheet|=%f0%9f%98%80<%f0%9f%98%80b")
+  | 3: Set(c, "<?b<<!DOCTYPE a>a/> \u{1f600}?><?xml-stylesheet?><b ></b>",
+      "refused",
+      "refused")
+  | 4: Set(c, "<!\n-<- -->\r<a\u{301}/>",
+      "refused",
+      "refused")
+  | 5: Set(c, "<p:a\u{301}\n_ =\r\n\"'&#38; \"  \n xmlns:p =\t\"&#x00000000075;r&#x6e;:two\"/><?b\n\u{2028}= \u{85}\u{2028}?> ",
+      "0|({urn:two}a%cc%81|@_|='&%20|1:1|)|Pb|=%e2%80%a8=%20%c2%85%e2%80%a8|4:42",
+      "0|(p:a%cc%81|@_|='&%20|@xmlns:p|=urn:two|)|Pb|=%e2%80%a8=%20%c2%85%e2%80%a8")
+  | 6: Set(c, "xml:<?a?>\t<a\u{301} xml\u{0}:a\u{301}=\"\" xml:c=''\rxml:XML='&ltx20;'\rb= \"\u{d7ff} \"><a\u{301} x-y.z_1=\"= \"><!--] -->]<b/><a\u{301}\r\na\t=' \"'/></a\u{301}></a\u{301}> ",
+      "refused",
+      "refused")
+  | 7: Set(c, "<&#x1F600;\u{e9}\r\n&amp;<a></a> ",
+      "refused",
+      "refused")
+  | 8: Set(c, "<?xml version= \"1.1\"\nencoding\r='utf-8'?>\r\n<!DOCTYPE  \n a\u{301}\r\nPUBLIC\t'a\nb%'  \n \"http://x/\"><a\t></a>\n",
+      "0|(a|8:14|)",
+      "0|(a|)")
+  | 9: Set(c, "<?a  \n ?><?xml-stylexmlnssheet\r\">?><b>\u{85}&# p:a=\"1\"03E;</b><!--]=-->",
+      "refused",
+      "refused")
+  | 10: Set(c, "?><?b ?><\u{6f22}><?xml-stylesheet  \n \u{10000}\u{d7ff}?>]]\u{e9}</\u{6f22}><!--\u{2028}\u{6f22}-- a=\"1\"><?xml-stylesheet\n-&\u{d7ff}&>-?>",
+      "refused",
+      "refused")
+  | 11: Set(c, "<?xml\tversion='1.9'\nstandalone=\"yes\"?><!--\"--><!--]\u{6f22}-\n\u{2028}\u{fffd}--><\u{6f22}/>",
+      "0|C\"|2:19|C]%e6%bc%a2-%0a%e2%80%a8%ef%bf%bd|2:27|(%e6%bc%a2|3:6|)",
+      "0|C\"|C]%e6%bc%a2-%0a%e2%80%a8%ef%bf%bd|(%e6%bc%a2|)")
+  | 12: Set(c, "<xmlns:p=\"urn:one\"xml versionxmlns:p=\"urn:one\"='1.0'\rstand\rstandalone=\"yes\"?><b\r\n/>",
+      "refused",
+      "refused")
+  | 13: Set(c, "< p:a=\"1\"ersion=\"1.0\"?>\u{e9} \u{e9}]\"\"']?> <xmlx/><?\u{e9}?><!--\r\n\t\r\r\u{10ffff}\r\n-->",
+      "refused",
+      "refused")
+  | 14: Set(c, "<?xml\r\nversion\t=\"1.1\"\tencoding= 'UTF-8'?><!-- a]--><x-y.z_1\r\n>]]<!--\u{e9}\u{e9}]\u{6f22}--></x-y.z_1>\t",
+      "0|C%20a]|2:35|(x-y.z_1|2:45|T]]|3:2|C%c3%a9%c3%a9]%e6%bc%a2|3:4|)",
+      "0|C%20a]|(x-y.z_1|T]]|C%c3%a9%c3%a9]%e6%bc%a2|)")
+  | 15: Set(c, "<?b \u{1f600}?><_ xmlns:q=\"urn:on&#x65;\"\t_= \"\"\r\nxml:_='&#x0000000003C;\t b\u{6f22} ]'\r\n><?xml-stylesheet\r\u{e000}\"]\u{e000}&\u{10000}?></_>",
+      "0|Pb|=%f0%9f%98%80|1:1|(_|@_|=|@{http://www.w3.org/XML/1998/namespace}_|=<%20%20b%e6%bc%a2%20]|1:8|Pxml-stylesheet|=%ee%80%80\"]%ee%80%80&%f0%90%80%80|3:2|)",
+      "0|Pb|=%f0%9f%98%80|(_|@xmlns:q|=urn:one|@_|=|@xml:_|=<%20%20b%e6%bc%a2%20]|Pxml-stylesheet|=%ee%80%80\"]%ee%80%80&%f0%90%80%80|)")
+  | 16: Set(c, "  \n  :<ti\u{e9}xmlnsle></title>",
+      "refused",
+      "refused")
+  | 17: Set(c, "<?xml-stylesheet  \n a\r\n]?> <XML>]\"]]&#62;&#x27;</XML> ",
+      "0|Pxml-stylesheet|=a%0a]|1:1|(XML|3:5|T]\"]]>'|3:10|)",
+      "0|Pxml-stylesheet|=a%0a]|(XML|T]\"]]>'|)")
+  | 18: Set(c, "<?xml version='1.0'  \n standalone ='yes'\r\n?><c c='\t'>]]<![CDATA[\u{1f600}\u{10000}\u{10ffff}\"\u{e000}]]></c  \n >",
+      "0|(c|@c|=%20|3:3|T]]%f0%9f%98%80%f0%90%80%80%f4%8f%bf%bf\"%ee%80%80|3:12|)",
+      "0|(c|@c|=%20|T]]%f0%9f%98%80%f0%90%80%80%f4%8f%bf%bf\"%ee%80%80|)")
+  | 19: Set(c, "<?xml\tversion='1.1' standalone=\r'yes'?><<b  \n xmlns:p='h&#x74;t&#000000000112;://&#x78;.example/?a=1&#00000000]]>038;b=2'/><?xml-stylesheet \u{fffd} a'\u{6f22}]?",
+      "refused",
+      "refused")
+  | 20: Set(c, "<?xml\r\nversion= '1.9'\rencoding= \"utf-8\"?><?xml-stylesheet a'<?><c\nxml:b= \"-\u{7f}]\r\n\u{6f22}\" xml:x-y.z_1='&apos;\u{85}\ta'\rx-y.z_1\r='\r]\t\u{d7ff}\u{10ffff}'\r\nxml:a= '>\r\n\u{85}\u{2028}'  \n >&#x085;]]</c><?xml-stylesheet \u{85}\"=]???><?\u{e9}\t?>",
+      "0|Pxml-stylesheet|=a'<|3:20|(c|@{http://www.w3.org/XML/1998/namespace}b|=-%7f]%20%e6%bc%a2|@{http://www.w3.org/XML/1998/namespace}x-y.z_1|='%c2%85%20a|@x-y.z_1|=%20]%20%ed%9f%bf%f4%8f%bf%bf|@{http://www.w3.org/XML/1998/namespace}a|=>%20%c2%85%e2%80%a8|3:42|T%c2%85]]|11:3|)|Pxml-stylesheet|=%c2%85\"=]??|11:16|P%c3%a9|=|11:41",
+      "0|Pxml-stylesheet|=a'<|(c|@xml:b|=-%7f]%20%e6%bc%a2|@xml:x-y.z_1|='%c2%85%20a|@x-y.z_1|=%20]%20%ed%9f%bf%f4%8f%bf%bf|@xml:a|=>%20%c2%85%e2%80%a8|T%c2%85]]|)|Pxml-stylesheet|=%c2%85\"=]??|P%c3%a9|=")
+  | 21: Set(c, "<?xml\r\nversion='1.1'\r\nencoding='Utf-8'\n?><a\u{301}\na\u{301}=\r''\u{7f}\na>\u{fffd}'\rtitle=\"\u{e000}&#57344;\r\n\"  \n xml:\u{e9}t\u{e9}=' \u{7f}&#x3e;'\t_='-\u{fffd}'\r\nxml:x-y.z_1 =\"\u{10ffff}\u{2028}\" /><!--\u{6f22}\u{10000}\u{2028}<\r\n-->\r",
+      "refused",
+      "refused")
+  | 22: Set(c, "\t<x--z_1><xmlx  \n a\u{301}=\"\" xml:b=\"&#x00?>00000022;\" _=' ' / />]]</x-y.z_1 >",
+      "refused",
+      "refused")
+  | 23: Set(c, "\r<b  \n >\u{6f22}>&#00000000093;\u{2028}&#062;]]&lt;</b><!---->",
+      "0|(b|2:1|T%e6%bc%a2>]%e2%80%a8>]]<|3:3|)|C|3:36",
+      "0|(b|T%e6%bc%a2>]%e2%80%a8>]]<|)|C")
+  | 24: Set(c, " <!-]-\t\u{1f600}'--><a xml:a\t=\r\n'\u{1f600}\t>7;\u{6f22}'\nxml:_=\t'\u{fffd}&#x26;&lt;\u{2028}\n\u{1f600}'/><?\u{e9}\n\u{e9}?>\n",
+      "refused",
+      "refused")
+  END
+END Get4;
+
+PROCEDURE Get5(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<!DOCTYPE\r\nx-y.z_1><?a\r?> <x-y.z_1\r\n\u{2028}&lt;\u{10000}'\r\nxml:c\n=\"\u{6f22}&#13;\n&#061;&amp;\"/><?b\t-& \u{fffd}\u{10ffff}?>\r",
+      "refused",
+      "refused")
+  | 1: Set(c, "<?xml\rversion\r='1.9' encoding=\"utf-8\"\rstandalone= \"no\"?> <XML\txmlns:xmlx=\"http://&#0120;&#x2E;exam&#000000000112;le/?a=1&#038;b=2\"\t\u{e9}t\u{e9}=\"\"  \n xmlns=\"http:&#00000000047;/x.example/?a=1&#x26;b=2\" >]]&#x3e;<\u{6f22} /></XML ><?xml-stylesheet\r\u{e000}]?>\r",
+      "0|({http://x.example/?a=1&b=2}XML|@%c3%a9t%c3%a9|=|4:20|T]]>|5:55|({http://x.example/?a=1&b=2}%e6%bc%a2|5:63|)|)|Pxml-stylesheet|=%ee%80%80]|5:75",
+      "0|(XML|@xmlns:xmlx|=http://x.example/?a=1&b=2|@%c3%a9t%c3%a9|=|@xmlns|=http://x.example/?a=1&b=2|T]]>|(%e6%bc%a2|)|)|Pxml-stylesheet|=%ee%80%80]")
+  | 2: Set(c, "<?xml versirsion ='1.0' encoding=\r'UTF-8'?><?xml-style&#x1F600;heet \u{7f}\u{e9}\u{7f}\u{2028}>?><XML x-y.z_1 ='?]'><title\nxml:\u{e9}t\u{e9}=\t\"\u{e9}-&#x22;&#x22;\">\u{e000}</title><?b?><\u{e9}t\u{e9}></\u{e9}t\u{e9}><?\u{e9} \u{7f}]& >?><!--\t'\u{fffd}-a--></XML\r\n>",
+      "refused",
+      "refused")
+  | 3: Set(c, "<?xml version\r=\"1.0\"?><!--\"a \u{fffd}\u{10ffff}\n--><!--\u{1f600}--><a\u{301}\r\nxmlns='http://x.example/?a=1&#x26;b=2' xmlns:xmlx\t=\"&#11=;rn&#058;&#x00000000074;wo\">&#x3E;]]&#093;&#00000000093;]]\u{10ffff}<xmlx:XML/><c\ntitle='\n\n]>'>a></c></a\u{301}>",
+      "refused",
+      "refused")
+  | 4: Set(c, "<?xml version='1.0' encoding='Utf-8'\nstandalone=\"yes\" ?>  \n <_>\u{85}>a\t> <![CDATA[a\u{e9}\n&\u{1f600}\u{1f600}]]>]]<b/></_>",
+      "0|(_|3:2|T%c2%85>a%09>%20a%c3%a9%0a&%f0%9f%98%80%f0%9f%98%80]]|3:5|(b|4:9|)|)",
+      "0|(_|T%c2%85>a%09>%20a%c3%a9%0a&%f0%9f%98%80%f0%9f%98%80]]|(b|)|)")
+  | 5: Set(c, "<?\u{e9}?><!--\u{6f22}\u{2028}--><\u{6f22}\rxmlns:xmlx\n=\"?>rn:two\"\ta='&#09;'><?\u{e9}  \n ?></\u{6f22}><?\u{e9}\t\u{85}?>",
+      "0|P%c3%a9|=|1:1|C%e6%bc%a2%e2%80%a8|1:6|(%e6%bc%a2|@a|=%09|1:15|P%c3%a9|=|3:23|)|P%c3%a9|=%c2%85|4:8",
+      "0|P%c3%a9|=|C%e6%bc%a2%e2%80%a8|(%e6%bc%a2|@xmlns:xmlx|=?>rn:two|@a|=%09|P%c3%a9|=|)|P%c3%a9|=%c2%85")
+  | 6: Set(c, "<?xml\r\nversion=\"1.0\" standalone\t=\t\"no\" ?><!-- '--><!-\t\u{e9}?']--><\u{6f22}\t_=''\txml:\u{e9}t\u{e9}= '&#00000000093;&#x3c;'\rb='\u{10000}\u{10000}\u{e000}>'  \n ti&#x1F600;le=''><xmlx\r-\n>]]\u{2028}</xmlx><!--'a\r\nb\na--></\u{6f22}><!----><?\u{e9} ]\u{fffd}\u{e9}]\n?>",
+      "refused",
+      "refused")
+  | 7: Set(c, "<?xml\tversion='1.9'  \n standalone=\"yes\"\n?><c xml:\u{e9}t\u{e9}=' &#32;'></c>\n",
+      "0|(c|@{http://www.w3.org/XML/1998/namespace}%c3%a9t%c3%a9|=%20%20|3:3|)",
+      "0|(c|@xml:%c3%a9t%c3%a9|=%20%20|)")
+  | 8: Set(c, "<!--=\n--><\u{6f22}  \n >]]\u{10ffff}&&nbsp;x1F600;</\u{6f22}>",
+      "refused",
+      "refused")
+  | 9: Set(c, "<?xml version='\r\n1.0' encoding=\"Utf-8\"?> <?xml-stylesheet\t'\u{fffd}\u{85}\u{d7ff} ?><xmlx x-y.z_1= '\u{d7ff}' xml:b='&#x61;-\n\t\u{e9}\r' xmlx=\"a \u{2028}xml:&#x3C;\u{2028}\"><?a\t\u{1f600}'\u{e000}?></xmlx\r><!--\u{1f600}\u{2028}-->",
+      "refused",
+      "refused")
+  | 10: Set(c, "<?xml\tversion=\"1.9\"?> \r\n<_\n/><?\u{e9}\ta&a\u{7f}?><?xml-stylesheet\t>=?>",
+      "0|(_|2:1|)|P%c3%a9|=a&a%7f|3:3|Pxml-stylesheet|=>=|3:13",
+      "0|(_|)|P%c3%a9|=a&a%7f|Pxml-stylesheet|=>=")
+  | 11: Set(c, "<?xml\tversi standalone\t=\"yes\"?><?xml-stylesheet\n]&\u{fffd}?><_></_>",
+      "refused",
+      "refused")
+  | 12: Set(c, "<?xml version='1.0' standalone='yes\u{2028}?><?b \u{85}\u{fffd}\" \u{e9}\u{d7ff}?><title></title>",
+      "refused",
+      "refused")
+  | 13: Set(c, "<?xml  \n version='1.1'\rencoding=  \n 'UTF-8'\rstandalone=\"no\"?><!--\u{e000}--><!--\r\n\r\n=\r=--><_  \n \u{e9}t\u{e9}=\"a\u{10000}&gt;\"\t/> ",
+      "0|C%ee%80%80|5:18|C%0a%0a=%0a=|5:26|(_|@%c3%a9t%c3%a9|=a%f0%90%80%80>|8:5|)",
+      "0|C%ee%80%80|C%0a%0a=%0a=|(_|@%c3%a9t%c3%a9|=a%f0%90%80%80>|)")
+  | 14: Set(c, "\r<!--\u{e9}\u{2028}\t\u{1f600}\r--><q:x-y.z_1 xmlns:q= '&#104;&#x74;tp&#58;//x.ex&#x061\u{b7}l&#000000000101;/?a=1&#x026;b&#00000000061;2'>]]]&#x3e;<![CDATA[\u{7f}=\u{1f600}]]>\n\u{e9}<![CDATA[&]]></q:x-y.z_1\r\n><?\u{e9}\r\n\u{6f22}a\u{7f}?><?\u{e9}?>",
+      "refused",
+      "refused")
+  | 15: Set(c, "\r\n  a=\"1\"_\rc=\"\"\nxml\tti<a>le= '\">'/> <?b\t>\r\n\u{1f600}\u{7f}\r\n\t?>",
+      "refused",
+      "refused")
+  | 16: Set(c, "<_ xmlns:p ='urn:on&#101;'\n><?a \u{e9}\u{d7ff}\r?>><![CDATA[?']]>&#x05D;\u{85}<![CDATA[\u{7f}&\u{85}\r\u{1f600}]]><![CDATA[]]>\n]<![CDATA[b]]>]\"&#61;</_>",
+      "0|(_|1:1|Pa|=%c3%a9%ed%9f%bf%0a|2:2|T>?']%c2%85%7f&%c2%85%0a%f0%9f%98%80%0a]b]\"=|3:3|)",
+      "0|(_|@xmlns:p|=urn:one|Pa|=%c3%a9%ed%9f%bf%0a|T>?']%c2%85%7f&%c2%85%0a%f0%9f%98%80%0a]b]\"=|)")
+  | 17: Set(c, "<?xml  \n version=\"1.9\"  \n encoding= \"Utf-8\"?><!P\u{0}\rb\tSYSTEM\r\"a'<&>\"><!--\n\u{e000}?\u{e000}--><\u{6f22} \u{6f22}=\"\" x-y.z_1=''  \n xml:c= ' '  \n b=\"&#00000000060;&#8232;\"\n/><!--\u{e9}ab\u{1f600}\u{6f22}\u{fffd}--><!-- ?& <>-->",
+      "refused",
+      "refused")
+  | 18: Set(c, "<c\r><?b\r\n\u{10000}?><!--\u{d7ff}&\u{2028}\u{e9}]--><\u{e9}t\u{e9}\nxml:x-y.z_1=.z_1=\"\t\r\"/><!-</a>\u{10000}=\u{e9}> <--><_><?\u{e9} \u{2028}?><a></a></_><b\na\u{301}='\u{1f600}\u{85}='><![CDATA[\u{d7ff}&'\u{1f600}]]>]]]<b/>]&#61;\r&#93;]<?b\r\u{6f22}=>\u{1f600}?></b></c\n>",
+      "refused",
+      "refused")
+  | 19: Set(c, "<XML ><_\r\n><!--]\r\n--><c/><?xml-stylesheet?><!--'\t--></_  \n ><!--\u{e000}\u{85}\"-->&#93;&#x0000000005d;?]<?xml-stylesheet\t?>]]&#00000000093;&#x05d;><?a -\u{85}&-\u{10000}?>]>>>>]]]]\u{2028}]]]<![CDATA[ b\u{e000}]]>]</XML><?b?>",
+      "0|(XML|1:1|(_|1:7|C]%0a|2:2|(c|3:4|)|Pxml-stylesheet|=|3:8|C'%09|3:26|)|C%ee%80%80%c2%85\"|4:3|T]]?]|4:13|Pxml-stylesheet|=|4:35|T]]]]>|4:54|Pa|=-%c2%85&-%f0%90%80%80|4:78|T]>>>>]]]]%e2%80%a8]]]%20b%ee%80%80]|4:89|)|Pb|=|4:124",
+      "0|(XML|(_|C]%0a|(c|)|Pxml-stylesheet|=|C'%09|)|C%ee%80%80%c2%85\"|T]]?]|Pxml-stylesheet|=|T]]]]>|Pa|=-%c2%85&-%f0%90%80%80|T]>>>>]]]]%e2%80%a8]]]%20b%ee%80%80]|)|Pb|=")
+  | 20: Set(c, "<!--\u{7f}=\u{e9}>\u{6f22}?lns ='&#x00000000075;rn:one'></a><?a\r\u{e000}<a\r\u{7f}\n?>",
+      "refused",
+      "refused")
+  | 21: Set(c, "<\u{6f22}\rxml:a\n=\"\u{6f22} \"\t\u{85}-y.z_1='\u{e9}'\rxml:c=\"\u{fffd}\"><a\nxml:b\r=\" \u{85}&#128512;]\">&gt;>]>\"\u{6f22}<xmlx ></xmlx>b-&#93;]]&#0000000001114111;]]&#x0000000003E;]]]\r\n\n<?\u{e9}  \n ??></a></\u{6f22}><!--] -->",
+      "refused",
+      "refused")
+  | 22: Set(c, "<!--\u{1f600}--><?\u{e9}  \n <\t\u{1f600}\u{1f600}\u{6f22}\r?><a xml:b=\"\u{10ffff}&#034;\t \"\rxmlns=\"\"\r\nxml:\u{e9}t\u{e9}='ab\u{e9}\u{10ffff}a' _=\t']b]b'\r\nxml:title=\"\r\n\u{6f22}&#013;'\">\u{7f}&gt;\u{fffd}a>\u{1f600}&#00000000093;&#x5D;b</a>",
+      "0|C%f0%9f%98%80|1:1|P%c3%a9|=<%09%f0%9f%98%80%f0%9f%98%80%e6%bc%a2%0a|1:9|(a|@{http://www.w3.org/XML/1998/namespace}b|=%f4%8f%bf%bf\"%20%20|@{http://www.w3.org/XML/1998/namespace}%c3%a9t%c3%a9|=ab%c3%a9%f4%8f%bf%bfa|@_|=]b]b|@{http://www.w3.org/XML/1998/namespace}title|=%20%e6%bc%a2%0d'|3:3|T%7f>%ef%bf%bda>%f0%9f%98%80]]b|7:11|)",
+      "0|C%f0%9f%98%80|P%c3%a9|=<%09%f0%9f%98%80%f0%9f%98%80%e6%bc%a2%0a|(a|@xml:b|=%f4%8f%bf%bf\"%20%20|@xmlns|=|@xml:%c3%a9t%c3%a9|=ab%c3%a9%f4%8f%bf%bfa|@_|=]b]b|@xml:title|=%20%e6%bc%a2%0d'|T%7f>%ef%bf%bda>%f0%9f%98%80]]b|)")
+  | 23: Set(c, "<?b\r'\u{2028}?><\u{6f22}\r\nxml:XML\r=\"\u{d7ff}\r&#xA;&quot;\">\u{d7ff}<![CDATA[]]>]]&#00000000]<![CDATA[]]></\u{6f22}>",
+      "refused",
+      "refused")
+  | 24: Set(c, "<XML\ta\u{301}\r= ']>&apos;>'-t\u{e9}/></XML  \n ><!--\u{10ffff}\u{85}b\u{10000}--> ",
+      "refused",
+      "refused")
+  END
+END Get5;
+
+PROCEDURE Get6(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<?xml  \n version='1.1' encoding='UTF-8'?><?xml-stylesheet\r\n-=\u{85}?><b><\u{6f22}  \n _=  \n '\u{e000}&#034;\u{10ffff}'  \n xml:_=\"\u{d7ff}?'\" xmlx= '\u{7f}\u{e000} '  \n xmlns:p='urn:tw&#000000000111;'\r\n/></b\t><!--'-->",
+      "0|Pxml-stylesheet|=-=%c2%85|2:34|(b|3:6|(%e6%bc%a2|@_|=%ee%80%80\"%f4%8f%bf%bf|@{http://www.w3.org/XML/1998/namespace}_|=%ed%9f%bf?'|@xmlx|=%7f%ee%80%80%20|3:9|)|)|C'|8:8",
+      "0|Pxml-stylesheet|=-=%c2%85|(b|(%e6%bc%a2|@_|=%ee%80%80\"%f4%8f%bf%bf|@xml:_|=%ed%9f%bf?'|@xmlx|=%7f%ee%80%80%20|@xmlns:p|=urn:two|)|)|C'")
+  | 1: Set(c, "<?xml\r\nversion='1.0'?><!-- -->\r<xmlx:a\u{301}\r\nxmlns:xmlx\t=\t\"http:/x.&#00\u{b7}000000010e/?a=&#x00000000031;&#x00000000026;b=2\"  \n ><?xml-stylesheet \u{2028}\u{e9}\u{2028}\"?></xmlx:a\u{301}><!--=\u{d7ff}-->",
+      "refused",
+      "refused")
+  | 2: Set(c, "<_>]]&#x3C;&#x5d;&#x3c;<![CDATA[]]><![CDATA[>] p:a=\"1\"]>\u{d7ff}]<!---\"-->\u{e9}a<![CDATA[]]]]>>\u{e000}\u{1f600}><\u{6f22} xmlns\n='http://x.example&#047;?a=1&#x26;b=2'>]]&#093;&#x07F;=</\u{6f22}><xmlx><?\u{e9}\r\u{7f}?></xmlx\n></_>",
+      "0|(_|1:1|T]]<]<>]%20p:a=\"1\"]>%ed%9f%bf]<!---\"-->%c3%a9a<![CDATA[]]>%ee%80%80%f0%9f%98%80>|1:4|({http://x.example/?a=1&b=2}%e6%bc%a2|1:88|T]]]%7f=|2:40|)|(xmlx|2:60|P%c3%a9|=%7f|2:66|)|)",
+      "0|(_|T]]<]<>]%20p:a=\"1\"]>%ed%9f%bf]<!---\"-->%c3%a9a<![CDATA[]]>%ee%80%80%f0%9f%98%80>|(%e6%bc%a2|@xmlns|=http://x.example/?a=1&b=2|T]]]%7f=|)|(xmlx|P%c3%a9|=%7f|)|)")
+  | 3: Set(c, "<?xml-stylesheet \u{fffd}?><xmlx a\u{301}=\"\">]<![CDATA[\u{e9}\u{2028}\r\n\u{fffd}<]]>&#x5D;&#x0000000005d;&#x1f600;<![CDATA[\u{10ffff}]]>&#93;&#93;<![CDATA[\u{7f}]]>><x-y.z_1>]]]<![CDATA[]]>]]]>]&#x00000000020;&#x5d;&#00000000093;</x-y.z_1\n></xmlx  \n ><!---\u{e000}-->",
+      "refused",
+      "refused")
+  | 4: Set(c, "<?b\n\u{85}?><!--\u{7f}\"?>\u{e9}\u{10ffff}--><a\r/><?a= \n =]?>",
+      "refused",
+      "refused")
+  | 5: Set(c, "<?ml  \n version=\r\n'1.0'\t?><?\u{e9} <\u{e000}\"?>\r\n<\u{e9}t\u{e9}/>",
+      "0|Pml|=version=%0a'1.0'%09|1:1|P%c3%a9|=<%ee%80%80\"|3:9|(%c3%a9t%c3%a9|4:1|)",
+      "0|Pml|=version=%0a'1.0'%09|P%c3%a9|=<%ee%80%80\"|(%c3%a9t%c3%a9|)")
+  | 6: Set(c, "<?xml-stylesheet \u{2028}]\u{6f22}\n'?><\u{e9}t\u{e9}\nxml:a\n='?\t?>\u{10000}'\nxmlns:p\t=\"urn:one\"><p:c  \n xmlns\r='h&#000000000116;tp://x.example/?a=1&#00000000038;&#098;=2'\t></p:c><p:xmlx/></\u{e9}t\u{e9}>",
+      "0|Pxml-stylesheet|=%e2%80%a8]%e6%bc%a2%0a'|1:1|(%c3%a9t%c3%a9|@{http://www.w3.org/XML/1998/namespace}a|=?%20?>%f0%90%80%80|2:4|({urn:one}c|5:20|)|({urn:one}xmlx|7:69|)|)",
+      "0|Pxml-stylesheet|=%e2%80%a8]%e6%bc%a2%0a'|(%c3%a9t%c3%a9|@xml:a|=?%20?>%f0%90%80%80|@xmlns:p|=urn:one|(p:c|@xmlns|=http://x.example/?a=1&b=2|)|(p:xmlx|)|)")
+  | 7: Set(c, "  \n <xmlx><\u{6f22}><?xml-stylesheet\r>\u{1f600}]?> <!--<-->]]\r]]]\r\n]<![CDATA['\u{1f600}\n\t]]><!--a --><\u{e9}t\u{e9}\t>>&#x7f;\u{10000}>-><!--\u{10000}\u{10000}\r'?--></\u{e9}t\u{e9}-><x-y.z_1/></\u{6f22}></xmlx>\n",
+      "refused",
+      "refused")
+  | 8: Set(c, "\t <x-y.z_1\nxmlns=\"\" ></x-y.z_1 x-y.z_1 ><?\u{e9}  \n \u{2028}?>",
+      "refused",
+      "refused")
+  | 9: Set(c, "<!----><a\r\nxml:title=\"\n&#x085;\u{10000}\"  \n ></a ><?\u{e9}  \n \u{6f22} ?>\r",
+      "0|C|1:1|(a|@{http://www.w3.org/XML/1998/namespace}title|=%20%c2%85%f0%90%80%80|1:8|)|P%c3%a9|=%e6%bc%a2%20|4:8",
+      "0|C|(a|@xml:title|=%20%c2%85%f0%90%80%80|)|P%c3%a9|=%e6%bc%a2%20")
+  | 10: Set(c, "<?xml version='1.1'\nst='no'?>  \n <x-y.z_1 /><!--\u{1f600}& -->",
+      "refused",
+      "refused")
+  | 11: Set(c, "<?xml  \n version=\r-->'1.0'?><a ><b\r\nxml:_=\t'&#x27;&a\u{6f22}\u{e9}]'/></a><!--\u{7f}--><?xml-stylesheet\ra\u{6f22}?>",
+      "refused",
+      "refused")
+  | 12: Set(c, "<?xml\rversion='1.0' ?><a/><?b\t\u{1f600}-?>",
+      "0|(a|2:17|)|Pb|=%f0%9f%98%80-|2:21",
+      "0|(a|)|Pb|=%f0%9f%98%80-")
+  | 13: Set(c, "<?xml- version =  \n \"1.0\"\tencoding= 'UTF-8' ?><!----><!--\u{e9}\u{2028}\u{e9}\">\u{10000}--><a  \n xmlns:q='&#000000000117;rn:one'><x-y.z_1\txb=\"\"/></a>\r",
+      "0|Pxml-|=version%20=%20%20%0a%20\"1.0\"%09encoding=%20'UTF-8'%20|1:1|C|2:28|C%c3%a9%e2%80%a8%c3%a9\">%f0%90%80%80|2:35|(a|2:48|(x-y.z_1|@xb|=|3:34|)|)",
+      "0|Pxml-|=version%20=%20%20%0a%20\"1.0\"%09encoding=%20'UTF-8'%20|C|C%c3%a9%e2%80%a8%c3%a9\">%f0%90%80%80|(a|@xmlns:q|=urn:one|(x-y.z_1|@xb|=|)|)")
+  | 14: Set(c, "<\u{6f22} xmlns:p=\r\n\"urn&#x0000000003a;\rwo\" xmlns:xmlx= \"ht'x&#46;example/&#63;a=1&#38;b=2\"><\u{e9}t\u{e9}><xmlx:x-y.z_1/>]]&gt;><![CDATA[]]>]]<!--\u{10000}?\r\n\n-->\"&\n-->\"&#x5d;&#x0000000005D;]]&#x3e;\r\n&#x3c;&#x5D;&#93;\u{7f}</\u{e9}t\u{e9} ></\u{6f22}  \n >\r  \n ",
+      "refused",
+      "refused")
+  | 15: Set(c, "<?xml version=\"1.0\" encoding=\"Utf-8\"\rstandalone = 'no' ?><x-y.z_1><xmlx \u{e9}t\u{e9}\n=']\">' ></xmlx></x-y.z_1><!--\u{d7ff}\t\u{1f600}bb-->",
+      "0|(x-y.z_1|2:21|(xmlx|@%c3%a9t%c3%a9|=]\">|2:30|)|)|C%ed%9f%bf%09%f0%9f%98%80bb|3:26",
+      "0|(x-y.z_1|(xmlx|@%c3%a9t%c3%a9|=]\">|)|)|C%ed%9f%bf%09%f0%9f%98%80bb")
+  | 16: Set(c, "<tit<!e xmlx=' \t\u{10000}&#x03C;'/> ",
+      "refused",
+      "refused")
+  | 17: Set(c, "\r\n<_\tc= \"&#60;\u{2028}&amp;; xml:x-y.z_\r\n1=\n\"b\t\u{2028}=\u{d7ff}\"/>",
+      "refused",
+      "refused")
+  | 18: Set(c, "\r<b  \n xmlns:p=\"urn:one\"/><!-->--><?b\n?>",
+      "0|(b|2:1|)|C>|3:21|Pb|=|3:29",
+      "0|(b|@xmlns:p|=urn:one|)|C>|Pb|=")
+  | 19: Set(c, "<?xml version\n='1.0'  \n encoding= 'utf-8'?><title a\u{301}=\"\u{1f600}\u{e9}\n\" xmlns:q=\r\n\"urn:two\"\n>&#x00000000026;</title\r\n><?b  \n <\u{1f600} \u{6f22}?>",
+      "0|(title|@a%cc%81|=%f0%9f%98%80%c3%a9%20|3:21|T&|6:2|)|Pb|=<%f0%9f%98%80%20%e6%bc%a2|7:2",
+      "0|(title|@a%cc%81|=%f0%9f%98%80%c3%a9%20|@xmlns:q|=urn:two|T&|)|Pb|=<%f0%9f%98%80%20%e6%bc%a2")
+  | 20: Set(c, "<a><!--\" >\u{e9}t\u{e9}><_ xmlns:p ='http://x.exam&#0112;le/?a&#x03D;1&#038;b=2'/><!--\r\u{2028} \u{2028}\u{fffd}-->\r\na&#x5d;a<![CDATA[b\n\u{e000}]]><![CDATA[\u{fffd}?<bb]]>>\u{10000}</\u{e9}t\u{e9}></a><?a?>\r\n",
+      "refused",
+      "refused")
+  | 21: Set(c, "<?xml\tversion=  \n \"1.0\"\rencoding='UTF-8' standalone =\"no\"?><!--\u{10000}\u{1f600}--><a  \n xml:xmlx=\">\n\u{7f}\u{10ffff}\u{10000}\"\r\na\u{301}='=&#x3C;\u{7f}' ><\u{6f22}\r\nxml:x-y.z_1  \n =\"&#x22;\"/>]]&#x5d;&#93;&#x2D;\u{1f600}<!--\t\u{2028}\t--></a>",
+      "0|C%f0%90%80%80%f0%9f%98%80|3:36|(a|@{http://www.w3.org/XML/1998/namespace}xmlx|=>%20%7f%f4%8f%bf%bf%f0%90%80%80|@a%cc%81|==<%7f|3:45|(%e6%bc%a2|@{http://www.w3.org/XML/1998/namespace}x-y.z_1|=\"|6:16|)|T]]]]-%f0%9f%98%80|8:13|C%09%e2%80%a8%09|8:33|)",
+      "0|C%f0%90%80%80%f0%9f%98%80|(a|@xml:xmlx|=>%20%7f%f4%8f%bf%bf%f0%90%80%80|@a%cc%81|==<%7f|(%e6%bc%a2|@xml:x-y.z_1|=\"|)|T]]]]-%f0%9f%98%80|C%09%e2%80%a8%09|)")
+  | 22: Set(c, "<?xml\rversion= '1.9'\nencoding=/\"Utf-8\"?><?xml-stylesheet\n\u{e9}\u{fffd}a\u{10ffff}?><!--\u{2028}<--><b\txml:\u{6f22}=' '\ra =\"\t\u{e000}]\" xml:_  \n ='\t\u{1f600}\u{7f}'\r>]\u{85}\u{2028}><p:title\r\nxmlns:p=\"urn:two\" \u{6f22}='&#55295;]'><p:x-y.z_1></>p:x-y.z_1>]<![CDATA[]]>]]<b /></p:title\t></b><!--ab-->",
+      "refused",
+      "refused")
+  | 23: Set(c, "<<a/>xmlx\ttitle ='?>a]\u{e000}' xml:_=\n\"\u{10ffff}a\r&#x0000000003d;b\"\r\nxml:x-y.z_1= \"\n\t\"\r><!--\r\n\u{1f600}?]]--></xmlx ><!-->--><?xml-stylesheet  \n &<?>",
+      "refused",
+      "refused")
+  | 24: Set(c, "<!--\u{d7ff}\t--><?xml-stylesheet &\"?><a\u{301} xml:a='\"\u{2028}\u{e000}' xml:c=\"&#x000000000E9;\u{d7ff}\"/><!--]\u{d7ff}-->",
+      "0|C%ed%9f%bf%09|1:1|Pxml-stylesheet|=&\"|1:10|(a%cc%81|@{http://www.w3.org/XML/1998/namespace}a|=\"%e2%80%a8%ee%80%80|@{http://www.w3.org/XML/1998/namespace}c|=%c3%a9%ed%9f%bf|1:31|)|C]%ed%9f%bf|1:73",
+      "0|C%ed%9f%bf%09|Pxml-stylesheet|=&\"|(a%cc%81|@xml:a|=\"%e2%80%a8%ee%80%80|@xml:c|=%c3%a9%ed%9f%bf|)|C]%ed%9f%bf")
+  END
+END Get6;
+
+PROCEDURE Get7(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, " <x-y.z_1\nxmlns:xmlx=  \n \"http:&#x2F;/&#x00000000078;&#x0000000002e;ex&#x61;m&#x70;l&#x?00000000065;/?a=1&#x26;b=2\"/>",
+      "refused",
+      "refused")
+  | 1: Set(c, "<title  \n \u{e9}t\u{e9}='&#x026; ' xml:\u{e9}t\u{e9}=\"'a&#00000000097&#b\u{e9}&#3c;\"\nxmlns:xmlx=\t\"urn:one\"><c  \n a=\"&#x3c;?\"></c\n></title >",
+      "refused",
+      "refused")
+  | 2: Set(c, "<?xml\tversion=\"1.0\"\tencoding=  \n \"UTF-8\"?>\r<!--\u{1f600}--><p:title\txmlns:p=\"ur&#x6E;:o&#x6e;e\"/><!--<--><?xml-stylesheet\n\"?>",
+      "0|C%f0%9f%98%80|3:1|({urn:one}title|3:9|)|C<|3:47|Pxml-stylesheet|=\"|3:55",
+      "0|C%f0%9f%98%80|(p:title|@xmlns:p|=urn:one|)|C<|Pxml-stylesheet|=\"")
+  | 3: Set(c, "<!----><a _ \n xml:x-y.z_1=\"\u{10000}]\"><?b\t]\u{7f}?></a><!--\u{e000}a \ta-->",
+      "refused",
+      "refused")
+  | 4: Set(c, "<?a\t= \u{10000}]\u{10000}?>  \n <!D-a><!--\u{d7ff}\t\u{2028}--><a>]]\u{1f600} ><![CDATA[\u{fffd}\u{2028}]-\u{85}\u{85}]]></a>",
+      "refused",
+      "refused")
+  | 5: Set(c, "<!--\n \u{d7ff}--><!--  --><!DOCTYPE b><?b\r\n\u{1f600}\u{d7ff}<a ?><title\r\nb='&#x3E;\"=' c=\"\t\u{7f}]\"/>\r\n",
+      "0|C%0a%20%ed%9f%bf|1:1|C%20%20|2:6|Pb|=%f0%9f%98%80%ed%9f%bf<a%20|2:27|(title|@b|=>\"=|@c|=%20%7f]|3:8|)",
+      "0|C%0a%20%ed%9f%bf|C%20%20|Pb|=%f0%9f%98%80%ed%9f%bf<a%20|(title|@b|=>\"=|@c|=%20%7f]|)")
+  | 6: Set(c, "<!<!-\u{7f}\u{6f22}\u{e000}--><?\u{e9} ]- ??><\u{6f22}\r\nxmlns:xmlx=\t\"http://&#120;.&#x00000000065;xample&#00000000047;?a=1&#x00000000026;b=2\"/> ",
+      "refused",
+      "refused")
+  | 7: Set(c, "<!----><XML xmlns:xmlx=\"xmlns7;r&#0110;:one\"\tc=\"-\u{fffd}\"/><?xml-stylesheet \u{e9}>?>",
+      "0|C|1:1|(XML|@c|=-%ef%bf%bd|1:8|)|Pxml-stylesheet|=%c3%a9>|1:54",
+      "0|C|(XML|@xmlns:xmlx|=xmlns7;rn:one|@c|=-%ef%bf%bd|)|Pxml-stylesheet|=%c3%a9>")
+  | 8: Set(c, "<!--\r\n\u{7f}'--><xmlx  \n c=\t\"\u{1f600} a\"\nxml:c='b'><!----></xmlx><?xml-stylesheet\n\"?\n?><!--\u{fffd}\u{fffd} \u{e000}\u{7f}-->",
+      "0|C%0a%7f'|1:1|(xmlx|@c|=%f0%9f%98%80%20a|@{http://www.w3.org/XML/1998/namespace}c|=b|2:6|C|4:11|)|Pxml-stylesheet|=\"?%0a|4:25|C%ef%bf%bd%ef%bf%bd%20%ee%80%80%7f|6:3",
+      "0|C%0a%7f'|(xmlx|@c|=%f0%9f%98%80%20a|@xml:c|=b|C|)|Pxml-stylesheet|=\"?%0a|C%ef%bf%bd%ef%bf%bd%20%ee%80%80%7f")
+  | 9: Set(c, "<?xml\tver?xml\tversion\t='1.0' encoding=ding=\"UTF-8\"?> <\u{e9}t\u{e9}\r/><!--'b-->",
+      "refused",
+      "refused")
+  | 10: Set(c, "<?a\r&=\u{10000}\u{e9}]??><x-y.z_1\r\u{e9}t\u{e9}=\"\u{6f22}\n\u{fffd}\"  \n a\u{301}='' xml:xmlx= \"\u{e9}&#00000026;?\r\na\" xmlns =\"ur&#000000000110;:one\"><?b \u{10000}\u{2028}\u{2028}?>\u{e9}&#60;]]]]&#x3e;><?b  \n \u{e9}\u{6f22}\u{7f}?></x-y.z_1><!--]-->",
+      "refused",
+      "refused")
+  | 11: Set(c, "<?xml\rversion= '1.1'\tencoding  \n =\"utf-8\"\nstandalone=\"no\"?><a\u{301}\r\nxml:a='\u{6f22}\r\n=&#x03c;]'\tXML=\"\u{85}&#38; ?\u{10000}\u{85}\"/>",
+      "0|(a%cc%81|@{http://www.w3.org/XML/1998/namespace}a|=%e6%bc%a2%20=<]|@XML|=%c2%85&%20?%f0%90%80%80%c2%85|4:18|)",
+      "0|(a%cc%81|@xml:a|=%e6%bc%a2%20=<]|@XML|=%c2%85&%20?%f0%90%80%80%c2%85|)")
+  | 12: Set(c, "<?xml\rversion='1.9'?><\u{6f22}>\u{6f22}]--><![CDATA[\u{85}\u{7f}'-]]>]><![CDATA[\r'\u{e000}b]]>&#x2D;<![CDATA[\"]\"\"]]></\u{6f22}><?\u{e9}  \n \u{1f600}\u{fffd}\u{85}&'?>",
+      "0|(%e6%bc%a2|2:16|T%e6%bc%a2]-->%c2%85%7f'-]>%0a'%ee%80%80b-\"]\"\"|2:19|)|P%c3%a9|=%f0%9f%98%80%ef%bf%bd%c2%85&'|3:33",
+      "0|(%e6%bc%a2|T%e6%bc%a2]-->%c2%85%7f'-]>%0a'%ee%80%80b-\"]\"\"|)|P%c3%a9|=%f0%9f%98%80%ef%bf%bd%c2%85&'")
+  | 13: Set(c, "<!--=\n\u{e9}--><\u{6f22} xml:xmlx=\"=?\" xml:b=\"\u{2028}-\"><!--b\n\r--><_ a\r=\"\u{d7ff}\r\n]\t\t]\" _=\"\u{e9}\u{85}\"><!--\u{10ffff}-->&#x5d;]]&#062;\u{2028}</_><XML a\u{301}='?'>]<![CDATA[]]->\u{e000}\r\n\u{10ffff}\t]]>&#x0000000005D;&#093;\u{6f22}</XML></\u{6f22}\n><?b  \n ]\n\n ?>",
+      "0|C=%0a%c3%a9|1:1|(%e6%bc%a2|@{http://www.w3.org/XML/1998/namespace}xmlx|==?|@{http://www.w3.org/XML/1998/namespace}b|=%e2%80%a8-|2:5|Cb%0a%0a|2:33|(_|@a|=%ed%9f%bf%20]%20%20]|@_|=%c3%a9%c2%85|4:4|C%f4%8f%bf%bf|6:14|T]]]>%e2%80%a8|6:22|)|(XML|@a%cc%81|=?|6:41|T]]]->%ee%80%80%0a%f4%8f%bf%bf%09]]%e6%bc%a2|6:53|)|)|Pb|=]%0a%0a%20|8:2",
+      "0|C=%0a%c3%a9|(%e6%bc%a2|@xml:xmlx|==?|@xml:b|=%e2%80%a8-|Cb%0a%0a|(_|@a|=%ed%9f%bf%20]%20%20]|@_|=%c3%a9%c2%85|C%f4%8f%bf%bf|T]]]>%e2%80%a8|)|(XML|@a%cc%81|=?|T]]]->%ee%80%80%0a%f4%8f%bf%bf%09]]%e6%bc%a2|)|)|Pb|=]%0a%0a%20")
+  | 14: Set(c, "<?xml version\t='1.0' encoding=\"Utf-8\" standalone=\t'no'?><q:\u{e9}t\u{e9}\r\nxmlns:q=\"u&#x72;n:one\">]]]\u{7f}]]\u{10000}<!--\u{2028}\u{10ffff}--></q:\u{e9}t\u{e9}>",
+      "0|({urn:one}%c3%a9t%c3%a9|1:57|T]]]%7f]]%f0%90%80%80|2:24|C%e2%80%a8%f4%8f%bf%bf|2:31|)",
+      "0|(q:%c3%a9t%c3%a9|@xmlns:q|=urn:one|T]]]%7f]]%f0%90%80%80|C%e2%80%a8%f4%8f%bf%bf|)")
+  | 15: Set(c, "\n<!--<\u{10000}\u{6f22}\r\n\u{10ffff}--><xmlx tit\tle=\"\u{d7ff}\u{10ffff}\u{10ffff} '\"\n></xmlx><!--  &\u{85}--><?b\r\u{85}\u{d7ff}?>",
+      "refused",
+      "refused")
+  | 16: Set(c, "<?xml version='1.0'\tencoding =\"Utf-8\" standalone=\r\n\"yes\"? <?b\t']<\t?> <a\t\u{e9}t\u{e9}=\n'\u{10ffff}\r&#x27;\u{7f}\u{1f600}\u{1f600}'\txml:\u{e9}t\u{e9}=\"\"><!--&--></a><?\u{e9}  \n '??><?xml-stylesheet\n-\u{7f} \u{2028}\u{10000}\u{fffd}?>",
+      "refused",
+      "refused")
+  | 17: Set(c, "<title  \n \u{e9}t\u{e9}=''>]]<![CDATA[\u{e000} ]]>\u{fffd}']\u{7f}]]</title><!--&\u{85}\u{7f}>b --><!--\u{6f22}\u{fffd}\u{2028}-->",
+      "0|(title|@%c3%a9t%c3%a9|=|1:1|T]]%ee%80%80%20%ef%bf%bd']%7f]]|2:9|)|C&%c2%85%7f>b%20|2:39|C%e6%bc%a2%ef%bf%bd%e2%80%a8|2:52",
+      "0|(title|@%c3%a9t%c3%a9|=|T]]%ee%80%80%20%ef%bf%bd']%7f]]|)|C&%c2%85%7f>b%20|C%e6%bc%a2%ef%bf%bd%e2%80%a8")
+  | 18: Set(c, "<p:title xmlns:p='http://x.exa&#x06D;&#x70;le/?a=1&#x26;b=2'>&#65536;&#x0>00000005D;&#x0000000005d;><p:\u{e9}t\u{e9} b\r='\u{e000}\u{1f600}\u{d7ff}\u{e9}&#x00000000026;' \u{6f22} <= \"a\u{d7ff}&#32;\u{6f22}bb\"\tp:XML= '?\"\u{fffd}&#127;\"\u{10ffff}'\r\np:_  \n =\"><!----></p:title  \n ><?b  \n \u{10000}\r?>",
+      "refused",
+      "refused")
+  | 19: Set(c, "<\u{6f22}> a=\"1\"/\u{6f22} >",
+      "refused",
+      "refused")
+  | 20: Set(c, "<!--a&\t<--><\u{e9}t\u{e9}>>]\u{85}]]&#62;>]]]<title><xmlx xmlns=\t\"urn:one\"  \n xmlns:q\t= \"h&#000000000116;tp://x&#x2e;e&#120;a&#x6d;p&#x0000000006c;e/?a=1&#x26;&#x062;&#x03D;2\"\r\nq:a='&#x7f;a\u{7f}\u{d7ff}]\u{10ffff}'/></title></\u{e9}t\u{e9}\r\n>",
+      "0|Ca&%09<|1:1|(%c3%a9t%c3%a9|1:12|T>]%c2%85]]>>]]]|1:17|(title|1:31|({urn:one}xmlx|@{http://x.example/?a=1&b=2}a|=%7fa%7f%ed%9f%bf]%f4%8f%bf%bf|1:38|)|)|)",
+      "0|Ca&%09<|(%c3%a9t%c3%a9|T>]%c2%85]]>>]]]|(title|(xmlx|@xmlns|=urn:one|@xmlns:q|=http://x.example/?a=1&b=2|@q:a|=%7fa%7f%ed%9f%bf]%f4%8f%bf%bf|)|)|)")
+  | 21: Set(c, "\r <_>]]\u{85}]]</_ ><?a  \n \u{10ffff}\t]&\u{10000} ?> ",
+      "0|(_|2:2|T]]%c2%85]]|2:5|)|Pa|=%f4%8f%bf%bf%09]&%f0%90%80%80%20|2:15",
+      "0|(_|T]]%c2%85]]|)|Pa|=%f4%8f%bf%bf%09]&%f0%90%80%80%20")
+  | 22: Set(c, "<?xml\tversion='1.0'?><b><?\u{e9}\r>=&]?><\u{e9}t\u{e9}  \n c=' &#065533;&#xfffd;\u{2028}]'\n\u{6f22}=\"\u{6f22}]\u{fffd}\u{10000}\"/><!--\u{85}\u{10ffff}--><a\r_=  \n \"=- a '\"mlx=\"\"></a></a\r\n><!----></b><!---->",
+      "refused",
+      "refused")
+  | 23: Set(c, "<xmlx  \n xml:_=''><c\r\u{6f22}=\"a\u{6f22}?a'\r\"></c><a  \n xmlns:xmlx= 'urn:one'><![CDATA[\u{85}?\u{fffd}\u{e9}<]]>]]<![CDATA[]b]]]>&#062;]&#62;=></a></xmlx>\n",
+      "0|(xmlx|@{http://www.w3.org/XML/1998/namespace}_|=|1:1|(c|@%e6%bc%a2|=a%e6%bc%a2?a'%20|2:11|)|(a|4:7|T%c2%85?%ef%bf%bd%c3%a9<]]]b]>]>=>|5:33|)|)",
+      "0|(xmlx|@xml:_|=|(c|@%e6%bc%a2|=a%e6%bc%a2?a'%20|)|(a|@xmlns:xmlx|=urn:one|T%c2%85?%ef%bf%bd%c3%a9<]]]b]>]>=>|)|)")
+  | 24: Set(c, "<?xml\rversion='1.9'\ne='Utf-8'\r\n?><?b\t<p:a/><?><!--b\u{2028}&\u{1f600}'\u{1f600}--><p:a\u{301} xmlns:p\r=p\r= 'u&#114;n:&#116;wo'><!---\u{85}--><!--]\t'\u{d7ff}--></p:a\u{301}>\r\n<!--\u{85}-->",
+      "refused",
+      "refused")
+  END
+END Get7;
+
+PROCEDURE Get8(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<?'rsion='1.1' encoding\r='utf-8'?><?\u{e9} \"\r\n?><xmlx:b\rxmlns:xmlx =\r\n\"http://x.example/?a=1&#38;b=2\"\t><!--<>\u{85}\u{10ffff}\u{10ffff}--><xmlx:b xmlns=''/>\u{fffd}</xmlx:b>",
+      "refused",
+      "refused")
+  | 1: Set(c, "<!----><!DOCTYPE\ttitle><!--\u{e000}]\u{d7ff}\u{7f}\r\n\r--><xmlx><?b  \n \u{1f600}=&?><?b \u{85}\r\n?></xmlx><!--\r\n\u{1f600}a \r\n\"--><!--\r\u{fffd}\n\u{e9}\u{d7ff}-->",
+      "0|C|1:1|C%ee%80%80]%ed%9f%bf%7f%0a%0a|1:24|(xmlx|3:4|Pb|=%f0%9f%98%80=&|3:10|Pb|=%c2%85%0a|4:7|)|C%0a%f0%9f%98%80a%20%0a\"|5:10|C%0a%ef%bf%bd%0a%c3%a9%ed%9f%bf|7:5",
+      "0|C|C%ee%80%80]%ed%9f%bf%7f%0a%0a|(xmlx|Pb|=%f0%9f%98%80=&|Pb|=%c2%85%0a|)|C%0a%f0%9f%98%80a%20%0a\"|C%0a%ef%bf%bd%0a%c3%a9%ed%9f%bf")
+  | 2: Set(c, "\n&#xFFFE;<!-xml: \u{85} \u{e9}]\u{85}--><title\ra\u{301}=\r\"\u{e9}\u{10ffff}]\u{85}&amp;x026;\" \u{e9}t\u{e9}=\"&#x00000000022;\"><!--\t--></title  \n >",
+      "refused",
+      "refused")
+  | 3: Set(c, "<\u{6f22}>\u{10ffff}&#x5 D;&#93;]></\u{6f22} >\r\n<!---->",
+      "refused",
+      "refused")
+  | 4: Set(c, "<!--\t-\t=]\u{10ffff}--> <title xmlns:p=\t\"ur&#x06e;&#x3a;two\"\nxmlx:XML=\r\n\"&#x61;\u{2028}\n\n\"\txmlns='&#104;ttp://x.example&#00000000047;?a=1&#x26;b=2'  \n xmlns:xmlx  \n ='http://x.example/?a=1&#x026;&#x00000000062;&#00000000061;2'\n_=  \n \"=>a>\u{1f600}\u{6f22}\"\ta\u{301}=']'/><!--\u{fffd}\"a-->",
+      "0|C%09-%09=]%f4%8f%bf%bf|1:1|({http://x.example/?a=1&b=2}title|@{http://x.example/?a=1&b=2}XML|=a%e2%80%a8%20%20|@_|==>a>%f0%9f%98%80%e6%bc%a2|@a%cc%81|=]|1:15|)|C%ef%bf%bd\"a|9:19",
+      "0|C%09-%09=]%f4%8f%bf%bf|(title|@xmlns:p|=urn:two|@xmlx:XML|=a%e2%80%a8%20%20|@xmlns|=http://x.example/?a=1&b=2|@xmlns:xmlx|=http://x.example/?a=1&b=2|@_|==>a>%f0%9f%98%80%e6%bc%a2|@a%cc%81|=]|)|C%ef%bf%bd\"a")
+  | 5: Set(c, "<?a \u{d7ff}\n\u{d7ff}?><a\u{301} xml:b= '&#00000000093;\"\r\u{d7ff}a' xmlx\u{fffe}uot;&#65536;&#x05d;>\r\"\rxml:a\u{301}='b'\ttitle=\"\u{10000}&#x0000000003C;&#x022;>\"\txml:c\r=\"\t&#x10000;?\"><!----></a\u{301}><?b\r\u{6f22}]\u{d7ff}\u{fffd}?>",
+      "refused",
+      "refused")
+  | 6: Set(c, "<?xml version= '1.9' encoding='Utf-8'&amp;\tstandalone=\r\"no\"?><XML/>\r\n<?xml-stylesheet?>",
+      "refused",
+      "refused")
+  | 7: Set(c, "<!DOCTYPE xmlx\t><a\u{301}  \n xml:x-y.z_1=\"\"\ra\u{301}=\"\t\u{2028}\"\r\na='=]&apos;\u{d7ff}\u{fffd}]'\n/><?xml-stylesheet\r>\u{6f22}?>",
+      "0|(a%cc%81|@{http://www.w3.org/XML/1998/namespace}x-y.z_1|=|@a%cc%81|=%20%e2%80%a8|@a|==]'%ed%9f%bf%ef%bf%bd]|1:17|)|Pxml-stylesheet|=>%e6%bc%a2|5:3",
+      "0|(a%cc%81|@xml:x-y.z_1|=|@a%cc%81|=%20%e2%80%a8|@a|==]'%ed%9f%bf%ef%bf%bd]|)|Pxml-stylesheet|=>%e6%bc%a2")
+  | 8: Set(c, "<?xml version='1.0'?><!-- \u{e9}a?'--><XML>>/XDOCTYPE a SYSTEM \"s\">>",
+      "refused",
+      "refused")
+  | 9: Set(c, "<?xml\rversion=\"1.1\" standalone='no'?>\r\n<!--\u{85}\u{85}=--><!DOCTY<p:a/>PE b  \n PUBLIC\n'a\nb%'  \n \"http://x/\">\n\r<a\u{301}>=]]&#x085;\r]\n\u{d7ff}&#93;&#93;&#x05D;\" ]]>\u{2028}]]&#x0000000003e;&#x05D;<xmlx\na=\n' '/><a><!--\u{10000}--><?a  \n ]\u{10000}\u{7f}\t ]?>]>>\u{1f600}</a></a\u{301}><!--b\u{e000}\u{10000}\u{fffd}-->",
+      "refused",
+      "refused")
+  | 10: Set(c, "<!--\u{6f22}--><title><\u{6f22} \u{6f22}=\n\"'a>b\"\n><!--?--></\u{6f22}></title><?a\n\u{85}><\u{fffd}\u{1f600}\n?>",
+      "0|C%e6%bc%a2|1:1|(title|1:9|(%e6%bc%a2|@%e6%bc%a2|='a>b|1:16|C?|3:2|)|)|Pa|=%c2%85><%ef%bf%bd%f0%9f%98%80%0a|3:22",
+      "0|C%e6%bc%a2|(title|(%e6%bc%a2|@%e6%bc%a2|='a>b|C?|)|)|Pa|=%c2%85><%ef%bf%bd%f0%9f%98%80%0a")
+  | 11: Set(c, "\r<!DOCTxmlns:p=\"urn:one\"PE c\tSYSTEM\t\"a'<&>\"><?xml-stylesheet\rb\u{fffd}]\u{fffd}?><title><!--\u{85}\t\t&\t--></title>\t ",
+      "refused",
+      "refused")
+  | 12: Set(c, "<-]]>\u{2028}\u{e000}\n--><t itle><_/></title>",
+      "refused",
+      "refused")
+  | 13: Set(c, "\r<!--\u{6f22}--><c\tx-y.z_1  \n =\"&#34;&#x00000000022;\u{e000}\"><a\r\nxml:xmlx=' &#133;&#039;>\u{2028}\u{6f22}'><!--\u{d7ff}\u{e000}\u{d7ff}\u{1f600}--><c/>>]]<!--='\u{fffd}\u{10ffff}\r\n?--><!--&\u{7f}a\r\n\u{10000}--></a><!--\u{10000}\u{10ffff}--></c><?\u{e9}\t]&\u{7f}?>",
+      "0|C%e6%bc%a2|2:1|(c|@x-y.z_1|=\"\"%ee%80%80|2:9|(a|@{http://www.w3.org/XML/1998/namespace}xmlx|=%20%c2%85'>%e2%80%a8%e6%bc%a2|3:27|C%ed%9f%bf%ee%80%80%ed%9f%bf%f0%9f%98%80|4:29|(c|4:40|)|T>]]|4:44|C='%ef%bf%bd%f4%8f%bf%bf%0a?|4:47|C&%7fa%0a%f0%90%80%80|5:5|)|C%f0%90%80%80%f4%8f%bf%bf|6:9|)|P%c3%a9|=]&%7f|6:22",
+      "0|C%e6%bc%a2|(c|@x-y.z_1|=\"\"%ee%80%80|(a|@xml:xmlx|=%20%c2%85'>%e2%80%a8%e6%bc%a2|C%ed%9f%bf%ee%80%80%ed%9f%bf%f0%9f%98%80|(c|)|T>]]|C='%ef%bf%bd%f4%8f%bf%bf%0a?|C&%7fa%0a%f0%90%80%80|)|C%f0%90%80%80%f4%8f%bf%bf|)|P%c3%a9|=]&%7f")
+  | 14: Set(c, "<?xml\rvion='1.1'\t;ncoding=\"Utf-8\"?><!DOCTYPE  \n x-y.z_1\t><x-y.z_1\r\nxmlns=\"urn:one\"/><!--]--> ",
+      "refused",
+      "refused")
+  | 15: Set(c, "<b xmlns=\n\"http:/&#47;&#120;.exa&#109;ple/?a=1&#x00000000026;b&#=2\" xmlns:xmlx\n= '&#x068;ttp://x.&#x00000000065;xample/?a=1&amp;b=&#x32;'></b ><?xml-stylesheet \u{6f22}\n\r?> ",
+      "refused",
+      "refused")
+  | 16: Set(c, "<!DOCTYPE \u{e9}t\u{e9}><!--?a--><c b  \n =\"\"\n>]]&#x03e;<?a?>&#60;b><?\u{e9}\t\u{e9}a >b?>-<![CDATA[]]>&#93;&#x5d;&#093; =<![CDATA[\r\n\u{2028}\u{85} \r\n]]></c><?b a?><?xml-stylesheet >]?>",
+      "0|C?a|1:15|(c|@b|=|1:24|T]]>|3:2|Pa|=|3:11|T<b>|3:16|P%c3%a9|=%c3%a9a%20>b|3:23|T-]]]%20=%0a%e2%80%a8%c2%85%20%0a|3:34|)|Pb|=a|5:8|Pxml-stylesheet|=>]|5:15",
+      "0|C?a|(c|@b|=|T]]>|Pa|=|T<b>|P%c3%a9|=%c3%a9a%20>b|T-]]]%20=%0a%e2%80%a8%c2%85%20%0a|)|Pb|=a|Pxml-stylesheet|=>]")
+  | 17: Set(c, " \r<\u{85}DOCTYPE\r\n\u{2028} SYSTEM\t'\u{e9}\"'>\r<_\nxml:xmlx=\"\"\np:c\t='\u{d7ff}\u{e000}&#9;\t&#0127;='\txmlns:p\r\n=\"&#x00000000075;rn:two\"/>",
+      "refused",
+      "refused")
+  | 18: Set(c, "<?xml  \n version='1.1' encoding= 'utf-8'\r?><!--]\n --><xmlnsx-y.z_1 xmlns:p='urn:two'/>",
+      "0|C]%0a%20|3:3|(xmlnsx-y.z_1|4:5|)",
+      "0|C]%0a%20|(xmlnsx-y.z_1|@xmlns:p|=urn:two|)")
+  | 19: Set(c, "\r  \n <c  \n xml:b =\r\"\" c =\t\"&#x22; \"\t/>",
+      "0|(c|@{http://www.w3.org/XML/1998/namespace}b|=|@c|=\"%20|3:2|)",
+      "0|(c|@xml:b|=|@c|=\"%20|)")
+  | 20: Set(c, "<?xml\tversion='1.0'?><xmlx><?a\n\u{1f600} \u{e000}?\u{7f}\r\n?> \u{e000}?\u{7f}\r\n?></xmlx>",
+      "0|(xmlx|1:22|Pa|=%f0%9f%98%80%20%ee%80%80?%7f%0a|1:28|T%20%ee%80%80?%7f%0a?>|3:3|)",
+      "0|(xmlx|Pa|=%f0%9f%98%80%20%ee%80%80?%7f%0a|T%20%ee%80%80?%7f%0a?>|)")
+  | 21: Set(c, "<?xml vers&#x1F600;on=\n'1.0'?><?xml-style&#0;sheet?><!--\r\n\r--><\u{6f22}\tXML=\t\"\u{2028}\t\u{6f22}\"\r\nxmlx=\"\u{10ffff}\u{2028}\u{fffd}]a\u{2028}\"\n_='\"'></\u{6f22}\r\n><?a\r]\tbba\u{1f600}?> ",
+      "refused",
+      "refused")
+  | 22: Set(c, "  \n <x-y.z_1\r><XML/>]<?b\r' \u{d7ff} \u{d7ff}\u{2028}?></x-y.z_1><!--\t <\u{e000}-->",
+      "0|(x-y.z_1|2:2|(XML|3:2|)|T]|3:8|Pb|='%20%ed%9f%bf%20%ed%9f%bf%e2%80%a8|3:9|)|C%09%20<%ee%80%80|4:19",
+      "0|(x-y.z_1|(XML|)|T]|Pb|='%20%ed%9f%bf%20%ed%9f%bf%e2%80%a8|)|C%09%20<%ee%80%80")
+  | 23: Set(c, "<c=\n' =\t'/><!---->",
+      "refused",
+      "refused")
+  | 24: Set(c, "<q:_\rXML= \"'\u{1f600}\"\rtitle=\"&#00000000060;\"\tc=\"\u{1f600}]\"\txmlns:q=\"urn:one\"\nxmlns=\"http://x&#x2E;example/?a=1&amp;b=2\"/><!---\r\u{1f600}<\r\n--><?a \u{e000}?>",
+      "0|({urn:one}_|@XML|='%f0%9f%98%80|@title|=<|@c|=%f0%9f%98%80]|1:1|)|C-%0a%f0%9f%98%80<%0a|4:45|Pa|=%ee%80%80|6:4",
+      "0|(q:_|@XML|='%f0%9f%98%80|@title|=<|@c|=%f0%9f%98%80]|@xmlns:q|=urn:one|@xmlns|=http://x.example/?a=1&b=2|)|C-%0a%f0%9f%98%80<%0a|Pa|=%ee%80%80")
+  END
+END Get8;
+
+PROCEDURE Get9(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<!DOCTYPE\r\n\u{e9}t\u{e9} PUBLIC\r\"-//W3C//DTD X'1.0//EN\"\n\"http://x/\"><c \u{6f22}=\"\u{e9}\u{2028}\u{1f600}?\"><a\u{301}/><?xml-stylesheet\r\u{6f22}=< b\u{10ffff}?></c><?a \u{d7ff}?><?a \u{10ffff}<\u{6f22}\u{10000}a?>",
+      "0|(c|@%e6%bc%a2|=%c3%a9%e2%80%a8%f0%9f%98%80?|4:13|(a%cc%81|4:25|)|Pxml-stylesheet|=%e6%bc%a2=<%20b%f4%8f%bf%bf|4:30|)|Pa|=%ed%9f%bf|5:13|Pa|=%f4%8f%bf%bf<%e6%bc%a2%f0%90%80%80a|5:20",
+      "0|(c|@%e6%bc%a2|=%c3%a9%e2%80%a8%f0%9f%98%80?|(a%cc%81|)|Pxml-stylesheet|=%e6%bc%a2=<%20b%f4%8f%bf%bf|)|Pa|=%ed%9f%bf|Pa|=%f4%8f%bf%bf<%e6%bc%a2%f0%90%80%80a")
+  | 1: Set(c, "<a\u{301} xmlns:q=\"urn:one\"  \n ><q:XML\nxmlns:p='http:&#47#047;x.example/?a=1&#x26;b=2'/>\u{e9}]]&#x3E;>\u{10000} </a\u{301}><?xml-stylesheet\n\u{85}<a='?><?b \u{d7ff}?>",
+      "refused",
+      "refused")
+  | 2: Set(c, "<!--\u{10000}--> <\u{6f22}>]]]><?a \u{10ffff}\u{e000}]<?></\u{6f22}><!--\t\"\u{e9}\u{7f}\t\u{e000}-->",
+      "refused",
+      "refused")
+  | 3: Set(c, "<XML  \n xmlns:xmlx\t='urn:one' >]]</XML><!--\u{7f}b--><?\u{e9}\t?>",
+      "0|(XML|1:1|T]]|2:25|)|C%7fb|2:33|P%c3%a9|=|2:42",
+      "0|(XML|@xmlns:xmlx|=urn:one|T]]|)|C%7fb|P%c3%a9|=")
+  | 4: Set(c, "\t<?\u{e9}?><\u{6f22} xml:\u{e9}t\u{e9}=\"&lt;&#536;&#x01f600;\u{d7ff}&#xD;\n\"  \n a='\u{1f600} a\u{e9}&#1114111;'\r><a/><xmlx\na\u{301}=\" \"/>]]<![CDATA[\u{fffd} \u{e9}'\u{6f22}\r\n]]>>&#097;></\u{6f22}><?b\t'??>",
+      "0|P%c3%a9|=|1:2|(%e6%bc%a2|@{http://www.w3.org/XML/1998/namespace}%c3%a9t%c3%a9|=<%c8%98%f0%9f%98%80%ed%9f%bf%0d%20|@a|=%f0%9f%98%80%20a%c3%a9%f4%8f%bf%bf|1:7|(a|4:2|)|(xmlx|@a%cc%81|=%20|4:6|)|T]]%ef%bf%bd%20%c3%a9'%e6%bc%a2%0a>a>|5:9|)|Pb|='?|6:16",
+      "0|P%c3%a9|=|(%e6%bc%a2|@xml:%c3%a9t%c3%a9|=<%c8%98%f0%9f%98%80%ed%9f%bf%0d%20|@a|=%f0%9f%98%80%20a%c3%a9%f4%8f%bf%bf|(a|)|(xmlx|@a%cc%81|=%20|)|T]]%ef%bf%bd%20%c3%a9'%e6%bc%a2%0a>a>|)|Pb|='?")
+  | 5: Set(c, "<?xml version.9\" encodin\" standalone=\"yes\"\r\n?>\n<?b\r\n\u{fffd}?><\u{6f22}  \n xml:a\u{301}='b&lt;?\u{2028}'></\u{6f22}\r\n> ",
+      "refused",
+      "refused")
+  | 6: Set(c, "<c\r\n><?xml-stylesheet  \n \u{d7ff}'?><?\u{e9}?><!-- ]]<--></c><!--\u{6f22}\n--><!--'-->",
+      "0|(c|1:1|Pxml-stylesheet|=%ed%9f%bf'|2:2|P%c3%a9|=|3:6|C%20]]<|3:11|)|C%e6%bc%a2%0a|3:26|C'|4:4",
+      "0|(c|Pxml-stylesheet|=%ed%9f%bf'|P%c3%a9|=|C%20]]<|)|C%e6%bc%a2%0a|C'")
+  | 7: Set(c, "<?xml version=\"1.0\"\tencoding=  \n \"utf-8\" standalone='no'?><_  \n x-y.z_1 =\"b\u{fffd}\u{85}'&#038;\" xml:a=\"&#0;0038;\"><![CDATA[\n\r\r]]><?a  \n ]=\u{6f22}'?\u{7f}?>]]]]]<title><!--]>\t]]></title>\u{fffd}><![CDATA[b\u{fffd} \"'a]]>&#x06f22;<![CDATA[]]>]</_><!--\r\n]\"&]]--><!--]\u{85}]]-->",
+      "refused",
+      "refused")
+  | 8: Set(c, "<lns=''xmlnsns</title><?b \u{d7ff}\u{6f22} \r\u{85}'?>",
+      "refused",
+      "refused")
+  | 9: Set(c, "<?xml\rversion='1.1'?><!----><title\rxml:XML=\"-ba\u{10000}&#x7F;\"/> ",
+      "0|C|2:16|(title|@{http://www.w3.org/XML/1998/namespace}XML|=-ba%f0%90%80%80%7f|2:23|)",
+      "0|C|(title|@xml:XML|=-ba%f0%90%80%80%7f|)")
+  | 10: Set(c, "<?xml versersrsion\n= ion\n= \"1.0\"?>\r\n<c/> ",
+      "refused",
+      "refused")
+  | 11: Set(c, "<\u{6f22}\txml:b= \"\r\n\r&#x3c;\u{d7ff}-\" xml:xmlx\t=''\txml:a =\"\u{fffd}\u{85}&#61;&#x26;#x26;\"\ttitle='\u{2028}'  \n x-y.z_1= \"\r&lt; \"></\u{6f22}><?xml-stylesheet \"?><?b ?\u{1f600}\u{85}b\"\r\n?>",
+      "0|(%e6%bc%a2|@{http://www.w3.org/XML/1998/namespace}b|=%20%20<%ed%9f%bf-|@{http://www.w3.org/XML/1998/namespace}xmlx|=|@{http://www.w3.org/XML/1998/namespace}a|=%ef%bf%bd%c2%85=&#x26;|@title|=%e2%80%a8|@x-y.z_1|=%20<%20|1:1|)|Pxml-stylesheet|=\"|5:12|Pb|=?%f0%9f%98%80%c2%85b\"%0a|5:32",
+      "0|(%e6%bc%a2|@xml:b|=%20%20<%ed%9f%bf-|@xml:xmlx|=|@xml:a|=%ef%bf%bd%c2%85=&#x26;|@title|=%e2%80%a8|@x-y.z_1|=%20<%20|)|Pxml-stylesheet|=\"|Pb|=?%f0%9f%98%80%c2%85b\"%0a")
+  | 12: Set(c, "<?xml  \n version=\"1.0\"  \n encoding=  \n 'UTF-8'\tstandalone=\n\"no\"?> <!--\r\u{10000}&--><a\r\nxmlns:xmlx= 'http://x.exam&#x070;le/?a=1&#x26;b=2' xmlns:p='urn:one'><!--a\u{6f22} <--></a\t>\t",
+      "0|C%0a%f0%90%80%80&|5:8|(a|6:6|Ca%e6%bc%a2%20<|7:70|)",
+      "0|C%0a%f0%90%80%80&|(a|@xmlns:xmlx|=http://x.example/?a=1&b=2|@xmlns:p|=urn:one|Ca%e6%bc%a2%20<|)")
+  | 13: Set(c, "<!--\r\u{1f600} --><!DOCTYPE\r\nb><a\u{301}\txml:a\u{301}='a\u{e9}]'\n\u{6f22}=\"\u{d7ff}\u{e000}\"\rxmlns:xmlx='urn&#58;two' xml:\u{6f22}='\u{e000}\u{2028}-'></a\u{301}\t><?b \u{fffd}\t\t<'?>  \n ",
+      "0|C%0a%f0%9f%98%80%20|1:1|(a%cc%81|@{http://www.w3.org/XML/1998/namespace}a%cc%81|=a%c3%a9]|@%e6%bc%a2|=%ed%9f%bf%ee%80%80|@{http://www.w3.org/XML/1998/namespace}%e6%bc%a2|=%ee%80%80%e2%80%a8-|3:3|)|Pb|=%ef%bf%bd%09%09<'|5:44",
+      "0|C%0a%f0%9f%98%80%20|(a%cc%81|@xml:a%cc%81|=a%c3%a9]|@%e6%bc%a2|=%ed%9f%bf%ee%80%80|@xmlns:xmlx|=urn:two|@xml:%e6%bc%a2|=%ee%80%80%e2%80%a8-|)|Pb|=%ef%bf%bd%09%09<'")
+  | 14: Set(c, "<?xml version\n=\r\"1.9\"?><?xml-stylesheet '\u{10ffff}\r&?><!--\u{2028}\u{2028}--><xmlx \u{e9}t\u{e9}= \"\u{10ffff}\"\r\n><?\u{e9} \u{6f22}<\" ?><xmlx>>]]&#0000000\u{fffe}093;]&#93;]<!--&\u{10ffff}--></xmlx><?b \u{2028}\u{d7ff}\t]'\u{10000}?></xmlx><?b  \n ]\n a?><?\u{e9}  \n \u{e9}\u{1f600}\u{7f}<\t ?>",
+      "refused",
+      "refused")
+  | 15: Set(c, "<?xml  \n version=\"1.0\"?>\r\n<!--\u{e9}\u{e9}--><_\nb=\r\n\"&#060;\" xml:XML=\"\r&#xfffd;>\"\txml:a\u{301}=\"&#00000000060;\u{fffd}\"></_\r\n>\n<?xml-stylesheet \u{2028}'\u{2028}\u{fffd}?>",
+      "0|C%c3%a9%c3%a9|3:1|(_|@b|=<|@{http://www.w3.org/XML/1998/namespace}XML|=%20%ef%bf%bd>|@{http://www.w3.org/XML/1998/namespace}a%cc%81|=<%ef%bf%bd|3:10|)|Pxml-stylesheet|=%e2%80%a8'%e2%80%a8%ef%bf%bd|8:1",
+      "0|C%c3%a9%c3%a9|(_|@b|=<|@xml:XML|=%20%ef%bf%bd>|@xml:a%cc%81|=<%ef%bf%bd|)|Pxml-stylesheet|=%e2%80%a8'%e2%80%a8%ef%bf%bd")
+  | 16: Set(c, "<?xml-styles<!DOCTYPE a [ ]>heet?><XML/><!----><!-->\u{fffd} '-->",
+      "refused",
+      "refused")
+  | 17: Set(c, "\u{85} <_/> </> <!--\r\n\u{e000}\u{10000}\u{1f600}=\n\u{e000}\u{10000}\u{1f600}=-->",
+      "refused",
+      "refused")
+  | 18: Set(c, "<?xml\nversion='1.9'\tencoding='Utf-8'?> <!-- \u{10ffff}a\n --><\u{e9}t\u{e9}\r\u{6f22} ='=\u{7f}a\u{10000}?' xmlns:q  \n ='urn:two'\rxmlns= \"&#x00000000068;ttp://x.example/?a=1&#x26;b=&#050;\"><?xml-stylesheet\n\u{10000}-?\nb'?>>&#62;</\u{e9}t\u{e9}>",
+      "0|C%20%f4%8f%bf%bfa%0a%20|2:34|({http://x.example/?a=1&b=2}%c3%a9t%c3%a9|@%e6%bc%a2|==%7fa%f0%90%80%80?|3:5|Pxml-stylesheet|=%f0%90%80%80-?%0ab'|6:60|T>>|8:5|)",
+      "0|C%20%f4%8f%bf%bfa%0a%20|(%c3%a9t%c3%a9|@%e6%bc%a2|==%7fa%f0%90%80%80?|@xmlns:q|=urn:two|@xmlns|=http://x.example/?a=1&b=2|Pxml-stylesheet|=%f0%90%80%80-?%0ab'|T>>|)")
+  | 19: Set(c, "<;><?\u{e9}-->\n?\u{1f600}?>",
+      "refused",
+      "refused")
+  | 20: Set(c, "<a<!DOCTYPE a SYSTEM \"s\">  \n ><!--]--></a>\r\n\t",
+      "refused",
+      "refused")
+  | 21: Set(c, "<!--?<\u{e000}--><a\u{301}><!---\n?=\u{7f}\u{e9}--><\u{e9}t\u{e9}\r\n></\u{e9}t\u{e9}\n></a\u{301}>\n<!--\r ' <-->",
+      "0|C?<%ee%80%80|1:1|(a%cc%81|1:11|C-%0a?=%7f%c3%a9|1:15|(%c3%a9t%c3%a9|2:8|)|)|C%0a%20'%20<|5:1",
+      "0|C?<%ee%80%80|(a%cc%81|C-%0a?=%7f%c3%a9|(%c3%a9t%c3%a9|)|)|C%0a%20'%20<")
+  | 22: Set(c, "<!DOCTYPE  \n title><?\u{e9}?><x-y.z_1><_\r\nxml:title\n=\"\u{1f600}&#x3c; \n\" a\u{301} ='\u{10ffff}\u{1f600}]&#x3c;' XML=''></_>a<a/><!?>[CDATA[]\n]]>?&#x00000000085;&#010;>></x-y.z_1><?b\t&\u{85}&\u{fffd}\u{2028}\u{7f}?>",
+      "refused",
+      "refused")
+  | 23: Set(c, "<!--\u{10ffff}\u{e000}--><!--\u{10000}\r\t-\u{10ffff}&--><XML \u{e9}t\u{e9}\t=\r\n\"&#57344;\"><?\u{e9} ?>>>]]<![CDATA[\u{6f22}]]>]]&#x05D;&#93;]<![CDATA[\r\n\u{10ffff}]\u{6f22}]]></XML>",
+      "0|C%f4%8f%bf%bf%ee%80%80|1:1|C%f0%90%80%80%0a%09-%f4%8f%bf%bf&|1:10|(XML|@%c3%a9t%c3%a9|=%ee%80%80|2:8|P%c3%a9|=|3:12|T>>]]%e6%bc%a2]]]]]%0a%f4%8f%bf%bf]%e6%bc%a2|3:18|)",
+      "0|C%f4%8f%bf%bf%ee%80%80|C%f0%90%80%80%0a%09-%f4%8f%bf%bf&|(XML|@%c3%a9t%c3%a9|=%ee%80%80|P%c3%a9|=|T>>]]%e6%bc%a2]]]]]%0a%f4%8f%bf%bf]%e6%bc%a2|)")
+  | 24: Set(c, "<!-- \u{d7ff}\u{e9}\t--><\u{e9}t\u{e9}  \n xml:xmlx=' '></\u{e9}t\u{e9}>",
+      "0|C%20%ed%9f%bf%c3%a9%09|1:1|(%c3%a9t%c3%a9|@{http://www.w3.org/XML/1998/namespace}xmlx|=%20|1:12|)",
+      "0|C%20%ed%9f%bf%c3%a9%09|(%c3%a9t%c3%a9|@xml:xmlx|=%20|)")
+  END
+END Get9;
+
+PROCEDURE Get10(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<?b\r]\u{6f22}\u{10ffff}b?><?a\n\u{10ffff}-?><a\u{301} c\t= \"\u{e9}&#34;\r\"  \n xml:a\u{301}='b]\u{2028}\nb\u{85}'></a\u{301}\r\n><?xml]]>stylesheet\r\n='?\u{fffd}\t?><!--\u{fffd}\u{7f}bb\u{85}]-->",
+      "refused",
+      "refused")
+  | 1: Set(c, " <xmlx/><?\u{85}?><?b \u{fffd}&\u{d7ff}\u{e000}\u{6f22}\u{d7ff}?>",
+      "refused",
+      "refused")
+  | 2: Set(c, "<?xml version=\"1.0\"\rencoding='utf-8'\t?><title  \n xml:c= ']&apos;a&#x03C;'\nxmlns:q=\"u&#x072;n:one\"><?xml-stylesheet\t\u{85}?>\u{2028}>]]]<q:b/></title ><!-- --><?\u{e9}\r=\u{85}a?>",
+      "0|(title|@{http://www.w3.org/XML/1998/namespace}c|=]'a<|2:20|Pxml-stylesheet|=%c2%85|4:25|T%e2%80%a8>]]]|4:45|({urn:one}b|4:50|)|)|C%20|4:65|P%c3%a9|==%c2%85a|4:73",
+      "0|(title|@xml:c|=]'a<|@xmlns:q|=urn:one|Pxml-stylesheet|=%c2%85|T%e2%80%a8>]]]|(q:b|)|)|C%20|P%c3%a9|==%c2%85a")
+  | 3: Set(c, "<c\r\nxmlns=='&#000000000117;rn:on&#000000000101;'\txml:b=' '\r><title xml:\u{6f22}='\u{1f600}'><?a\r\n>-\u{6f22}=?>\u{6f22}<![CDATA[]]><![CDATA[]]>]]]\u{1f600}\u{fffd}<![CDATA[\n\u{d7ff}\u{1f600}\u{fffd}]]></title><!--\u{85}]]\u{e000}<\u{e9}--></c>\n\r\n",
+      "refused",
+      "refused")
+  | 4: Set(c, "<?xml\r\nversion=\"1.1\" enc\" encoding=\"UTF-8\"?><?b  \n \u{e9}??b\u{e000}?><XML\rxmlns:q='u&#114;n:two'\r\n/>\t",
+      "refused",
+      "refused")
+  | 5: Set(c, "<?xml\r\nversion=\r\n\"1.1\" standalone='yes' ?><!--\u{2028}--><xmlx\r_='\u{2028} '\r\n>]]&#093;]]<![CDATA[']]>></xmlx><?a\t>]\u{d7ff}?> ",
+      "0|C%e2%80%a8|3:26|(xmlx|@_|=%e2%80%a8%20|3:34|T]]]]]'>|5:2|)|Pa|=>]%ed%9f%bf|5:33",
+      "0|C%e2%80%a8|(xmlx|@_|=%e2%80%a8%20|T]]]]]'>|)|Pa|=>]%ed%9f%bf")
+  | 6: Set(c, " <\u{6f22}\rxml:title=\" a\u{1f600}\u{7f}&#x26;=\">]]]]xmlns#x0000000003E;&#93;>&#00000000032;>\u{fffd}<c><!-- \u{d7ff}<>\u{2028}\u{85}--><XL\r\n></c><a><xmlx:xmlx xmlns:xmlx\r\n='urn:one'/></a><!----></\u{6f22}> ",
+      "refused",
+      "refused")
+  | 7: Set(c, "<?xml version =\"1.1\" encoding=  \n \"utf-8\"?><!--\u{2028}\r=\t'--><x-y.z_1 xml:a\u{301}=' \u{85}'\n\u{e9}t\u{e9}=\"\u{10ffff}\u{6f22}\">&#09;&#x3e;]]&gt;&#93;b<!--\u{e9}\u{6f22}-\na-->\u{6f22}<xmlx/><b></b></x-y.z_1><!-- -->",
+      "0|C%e2%80%a8%0a=%09'|2:11|(x-y.z_1|@{http://www.w3.org/XML/1998/namespace}a%cc%81|=%20%c2%85|@%c3%a9t%c3%a9|=%f4%8f%bf%bf%e6%bc%a2|3:7|T%09>]]>]b|4:10|C%c3%a9%e6%bc%a2-%0aa|4:33|T%e6%bc%a2|5:5|(xmlx|5:6|)|(b|5:13|)|)|C%20|5:30",
+      "0|C%e2%80%a8%0a=%09'|(x-y.z_1|@xml:a%cc%81|=%20%c2%85|@%c3%a9t%c3%a9|=%f4%8f%bf%bf%e6%bc%a2|T%09>]]>]b|C%c3%a9%e6%bc%a2-%0aa|T%e6%bc%a2|(xmlx|)|(b|)|)|C%20")
+  | 8: Set(c, "<\u{e9}t\u{e9} >]\u{7f}&#057344;><![CDATA[>  \r]]>&amp;&#00000000093;&#93;>]=&#00000000063;<![CDATA[\u{10ffff}\r\n&]]> \u{85}&#x00000000020;]>>&#x0000000003C;]</\u{e9}t\u{e9}><!--'\n\u{e9}\u{fffd}-->",
+      "0|(%c3%a9t%c3%a9|1:1|T]%7f%ee%80%80>>%20%20%0a&]]>]=?%f4%8f%bf%bf%0a&%20%c2%85%20]>><]|1:7|)|C'%0a%c3%a9%ef%bf%bd|3:47",
+      "0|(%c3%a9t%c3%a9|T]%7f%ee%80%80>>%20%20%0a&]]>]=?%f4%8f%bf%bf%0a&%20%c2%85%20]>><]|)|C'%0a%c3%a9%ef%bf%bd")
+  | 9: Set(c, "&amp;!D\u{2028}OCTYPE\r\n\u{6f22}\r\nSYSTEM '\u{e9}\"'><XML a\u{301}=\"\"\ntitle=\"\r\n\r&#00000000&nbsp;032;]a&#00000000038;\"\rx-y.z_1=\"a?\u{7f}\"/>",
+      "refused",
+      "refused")
+  | 10: Set(c, "  \n <!--\t ]--><<!DOCTYPE a SYSTEM \"s\">\u{6f22} x<!DOCTYPE a>\"/>",
+      "refused",
+      "refused")
+  | 11: Set(c, "<XML /><?\u{e9} b\u{d7ff}?>",
+      "0|(XML|1:1|)|P%c3%a9|=b%ed%9f%bf|1:8",
+      "0|(XML|)|P%c3%a9|=b%ed%9f%bf")
+  | 12: Set(c, "<?a ] \u{e000}?><!--]\u{fffd}\r\n\u{2028}'--><xmlx\r\nxmln?=\"http://x.&#x65;x#x65;xam&#x70;le/?a=1&amp;b=2\"/>",
+      "refused",
+      "refused")
+  | 13: Set(c, "<&amp;?xml\r?xml\rversion='1.1' standalone='yes' ?><!--=\u{2028}\u{10000}\"\n--><a\u{301}/>",
+      "refused",
+      "refused")
+  | 14: Set(c, "<!--\u{e9}->a\u{85}--><_><!--]=?\n\u{10ffff}--><!--\u{e9}\r\n?\u{1f600}--><?a\t>?><!--\u{fffd}\r\u{10000}\u{e000}\u{85}--><!-->\t\u{10ffff}'--><c c='\u{fffd}&#x26;'  \n ><!----></c></_>\r",
+      "0|C%c3%a9->a%c2%85|1:1|(_|1:13|C]=?%0a%f4%8f%bf%bf|1:16|C%c3%a9%0a?%f0%9f%98%80|2:5|Pa|=>|3:6|C%ef%bf%bd%0a%f0%90%80%80%ee%80%80%c2%85|3:13|C>%09%f4%8f%bf%bf'|4:7|(c|@c|=%ef%bf%bd&|4:18|C|5:3|)|)",
+      "0|C%c3%a9->a%c2%85|(_|C]=?%0a%f4%8f%bf%bf|C%c3%a9%0a?%f0%9f%98%80|Pa|=>|C%ef%bf%bd%0a%f0%90%80%80%ee%80%80%c2%85|C>%09%f4%8f%bf%bf'|(c|@c|=%ef%bf%bd&|C|)|)")
+  | 15: Set(c, "<?xml\r\nversion  \n =\"1.0\"\r\nencoding='Utf-8'  \n standalone=\"yes\"?><!--=\u{10ffff}]\n<--><!----><q:title q:XML='\u{1f600}?'\rL='\u{1f600}?'\rxmlns:q =\n'urn:tw&#111;'  \n /><?a -\u{1f600}\u{2028}?>",
+      "0|C=%f4%8f%bf%bf]%0a<|5:20|C|6:5|({urn:two}title|@{urn:two}XML|=%f0%9f%98%80?|@L|=%f0%9f%98%80?|6:12|)|Pa|=-%f0%9f%98%80%e2%80%a8|10:4",
+      "0|C=%f4%8f%bf%bf]%0a<|C|(q:title|@q:XML|=%f0%9f%98%80?|@L|=%f0%9f%98%80?|@xmlns:q|=urn:two|)|Pa|=-%f0%9f%98%80%e2%80%a8")
+  | 16: Set(c, " <xmlx\rx\u{1b}lns=''><\u{e9}t\u{e9}\r></\u{e9}t\u{e9}></xmlx><!---->",
+      "refused",
+      "refused")
+  | 17: Set(c, "<?xml version=\r\"1.9\" encoding=\"UTF-8\" standalone='yes'?>\r\n<?b\n?><\u{6f22}\r\nxmlns:p= 'http://x.ex&#x61;mple/?a=1&#x00000000026;b=2'\r><![CDATA[\u{6f22}\u{1f600}  \u{fffd}]]>]]]]</\u{6f22}><?a  \n '\u{1f600}]\r\n'\n?><?a '-&?>",
+      "0|Pb|=|3:1|(%e6%bc%a2|4:3|T%e6%bc%a2%f0%9f%98%80%20%20%ef%bf%bd]]]]|6:11|)|Pa|='%f0%9f%98%80]%0a'%0a|6:27|Pa|='-&|9:3",
+      "0|Pb|=|(%e6%bc%a2|@xmlns:p|=http://x.example/?a=1&b=2|T%e6%bc%a2%f0%9f%98%80%20%20%ef%bf%bd]]]]|)|Pa|='%f0%9f%98%80]%0a'%0a|Pa|='-&")
+  | 18: Set(c, "<?xml ver<a/>sion\r=\t\"1.0\" encoding=\"Utf-8\"?><!-- \n'\u{6f22}\u{10ffff}xml:\u{e9}\r\nxmlns:q='&#117;rn&#x3xml:;one'><?a\r-?></\u{e9}t\u{e9}><!--\u{1f600}]\u{10ffff}\u{10000}-->\t",
+      "refused",
+      "refused")
+  | 19: Set(c, "<XML><![CDATA[\u{d7ff}\r\n-]]>\u{85}-]&#93;&;&#93;\r<![CDATA[< b ==]]>\"</XML  \n >",
+      "refused",
+      "refused")
+  | 20: Set(c, "<\u{e9}t\u{e9}>&gt;&#93;\u{e9}</\u{e9}t\u{e9}>",
+      "0|(%c3%a9t%c3%a9|1:1|T>]%c3%a9|1:6|)",
+      "0|(%c3%a9t%c3%a9|T>]%c3%a9|)")
+  | 21: Set(c, "<?xml\tversion= '1.1'?><c\r\nxml:a\t=\"\n\n\u{e000}]&#x03c;\" XML=\"\n&lt;a\r\"  \n a  \n ='\u{e9}\u{2028}&#x26;&#128512;\u{e000}'  \n xml:c=\"\n\n\"><c></c><?a ?&\"<\r\u{fffd}?></c  \n ><?b\n\u{2028}\u{10ffff}-?>",
+      "0|(c|@{http://www.w3.org/XML/1998/namespace}a|=%20%20%ee%80%80]<|@XML|=%20<a%20|@a|=%c3%a9%e2%80%a8&%f0%9f%98%80%ee%80%80|@{http://www.w3.org/XML/1998/namespace}c|=%20%20|1:23|(c|11:3|)|Pa|=?&\"<%0a%ef%bf%bd|11:10|)|Pb|=%e2%80%a8%f4%8f%bf%bf-|13:3",
+      "0|(c|@xml:a|=%20%20%ee%80%80]<|@XML|=%20<a%20|@a|=%c3%a9%e2%80%a8&%f0%9f%98%80%ee%80%80|@xml:c|=%20%20|(c|)|Pa|=?&\"<%0a%ef%bf%bd|)|Pb|=%e2%80%a8%f4%8f%bf%bf-")
+  | 22: Set(c, "<?xml\tversion=\"1.0\"?><?b\n><\u{d7ff}?>  \n <xmlx:title\ra=\r'<!--'\ta\u{301}\r\n='\u{e9} \u{d7ff}b ' \u{6f22}=  \n '&#x027;' xmlns:q\r\n=\"u&#114;n:two\"  \n xmlns:xmlx=\r\n\"urn:one\"/>",
+      "refused",
+      "refused")
+  | 23: Set(c, "<_ xml:b=' \u{10000}\u{85}\u{fffd}\u{10000}' xml:xmlx\r\n=\"&#x03f;\u{d7ff}\"><_\nxmlns:xmlx=\"htt&#x070;://x.ex&#x61;m&#000000000112;le/?a=1&#x00000000026;b=2\"/><?xml-stylesheet?></_>",
+      "0|(_|@{http://www.w3.org/XML/1998/namespace}b|=%20%f0%90%80%80%c2%85%ef%bf%bd%f0%90%80%80|@{http://www.w3.org/XML/1998/namespace}xmlx|=?%ed%9f%bf|1:1|(_|2:13|)|Pxml-stylesheet|=|3:80|)",
+      "0|(_|@xml:b|=%20%f0%90%80%80%c2%85%ef%bf%bd%f0%90%80%80|@xml:xmlx|=?%ed%9f%bf|(_|@xmlns:xmlx|=http://x.example/?a=1&b=2|)|Pxml-stylesheet|=|)")
+  | 24: Set(c, "<?xml-stylesheetylesheet\t?> <XML>]]\u{1f600}]&#x20;a>&#93;&#93;&#00000000093;&#93;</XML><!---->",
+      "0|Pxml-stylesheetylesheet|=|1:1|(XML|1:29|T]]%f0%9f%98%80]%20a>]]]]|1:34|)|C|1:81",
+      "0|Pxml-stylesheetylesheet|=|(XML|T]]%f0%9f%98%80]%20a>]]]]|)|C")
+  END
+END Get10;
+
+PROCEDURE Get11(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<!--<--><\u{6f22}>]<--><\u{6f22}>]<![CDATA[a-  \u{85}]]>&#x5d;]]<!]]<![CDATA[\u{e9}\u{10ffff}-\u{1f600}]]>]]]<![CDATA[\r\n\u{d7ff}]]>]>'<?\u{e9}\n&b\u{6f22} \u{e9}&?></\u{6f22}>",
+      "refused",
+      "refused")
+  | 1: Set(c, "<?xml\nversion=\t\"1.0\"\r\nencoding='Utf-8'\n?><!--=--><!DOCTYPE XML\r\nSYSTEM  \n '\u{e9}\"'> <!--\u{6f22}?--><b  \n ><c></c\t><!--\u{6f22}\u{10ffff}>--></b>",
+      "0|C=|4:3|C%e6%bc%a2?|6:8|(b|6:17|(c|7:3|)|C%e6%bc%a2%f4%8f%bf%bf>|7:11|)",
+      "0|C=|C%e6%bc%a2?|(b|(c|)|C%e6%bc%a2%f4%8f%bf%bf>|)")
+  | 2: Set(c, "<?xml version= \"1.1\"\rstandalone=\"no\"  \n ?><!-->\u{fffd}]--><xml-stylesheet ]-\u{10ffff} \u{7f}a?><a  \n xmlns='urn:&#116;&#119;o'>>]]</a>\r<!---->",
+      "refused",
+      "refused")
+  | 3: Set(c, "<?xml\tversion\t=  \n '1.0' encoding='utf-8'?>  \n <q:XMq:XML xmlns:xmlx=\"urn&#x3A;two\" xmlns:q='urn:two'\rxmlns:p='urn:&#0116;wo'/><!--\u{7f}<<-\u{10ffff}\u{e9}-->",
+      "refused",
+      "0|(q:XMq:XML|@xmlns:xmlx|=urn:two|@xmlns:q|=urn:two|@xmlns:p|=urn:two|)|C%7f<<-%f4%8f%bf%bf%c3%a9")
+  | 4: Set(c, "<?xml\nversion=\"1.1\"?><\u{e9}t\u{e9}\r\n>]>]]]&#x2d;</\u{e9}t\u{e9} ><?xml-stylesheet?>",
+      "0|(%c3%a9t%c3%a9|2:16|T]>]]]-|3:2|)|Pxml-stylesheet|=|3:20",
+      "0|(%c3%a9t%c3%a9|T]>]]]-|)|Pxml-stylesheet|=")
+  | 5: Set(c, "<c XML=&\">-\"  \n _=-\"  \n _= \"]&#000000000128512;&#x3C;\u{d7ff}\u{6f22}\" xml:title=''/>",
+      "refused",
+      "refused")
+  | 6: Set(c, "<_\r\nc=\"\u{10ffff}]\u{10000}=\u{6f22}?\"/><?a =?><!--\u{e000}\u{6f22} -->",
+      "0|(_|@c|=%f4%8f%bf%bf]%f0%90%80%80=%e6%bc%a2?|1:1|)|Pa|==|2:13|C%ee%80%80%e6%bc%a2%20|2:20",
+      "0|(_|@c|=%f4%8f%bf%bf]%f0%90%80%80=%e6%bc%a2?|)|Pa|==|C%ee%80%80%e6%bc%a2%20")
+  | 7: Set(c, "<!--\u{e9}-\u{2028}a\r\u{10ffff}--><c ><?xml-stylesheet a?></c><!--\t =--><!--\u{fffd}-->",
+      "0|C%c3%a9-%e2%80%a8a%0a%f4%8f%bf%bf|1:1|(c|2:5|Pxml-stylesheet|=a|2:9|)|C%09%20=|2:33|C%ef%bf%bd|2:43",
+      "0|C%c3%a9-%e2%80%a8a%0a%f4%8f%bf%bf|(c|Pxml-stylesheet|=a|)|C%09%20=|C%ef%bf%bd")
+  | 8: Set(c, "<title\tb=\"\n\u{e9}&amp;\"/><!--\u{85}\t\u{7f}--><!--<b-->",
+      "0|(title|@b|=%20%c3%a9&|1:1|)|C%c2%85%09%7f|2:10|C<b|2:20",
+      "0|(title|@b|=%20%c3%a9&|)|C%c2%85%09%7f|C<b")
+  | 9: Set(c, "<?xml version\n=\"1.0\"  \n ;standalone\t='no'?><XML>>>]]&#x5D;]]]]<!--\u{fffd} '\r\n]\u{10ffff}--></XML\r>",
+      "refused",
+      "refused")
+  | 10: Set(c, "\r<b>>]\n&#x05D;>>]]&#00000000062;\u{85}</b  \n >",
+      "0|(b|2:1|T>]%0a]>>]]>%c2%85|2:4|)",
+      "0|(b|T>]%0a]>>]]>%c2%85|)")
+  | 11: Set(c, "<!DOCTYPE x<a/>lx\nSYSTEM\n'\u{e9}\"'\r>\n\r\n<\u{e9}t\u{e9}/><!---!---->",
+      "refused",
+      "refused")
+  | 12: Set(c, "<?xml\nversion=\"1.0\" enc'oding=\"UTF-8\"?><?b  \n b?><x-y.z_1/><?b b]]\u{2028}?>\n",
+      "refused",
+      "refused")
+  | 13: Set(c, "<?xml  \n version =\"1.0\"\r\n?><p:xmlx xmlns:p='htt&#x00000000070;:&#00000000047;/x.&#101;xa&#x6D;ple/?a=1&#x00000000026;b=&#x32;'></p:xmlx\t><?xml-stylesheet\r\n\u{85}\u{85}&?>",
+      "0|({http://x.example/?a=1&b=2}xmlx|3:3|)|Pxml-stylesheet|=%c2%85%c2%85&|3:113",
+      "0|(p:xmlx|@xmlns:p|=http://x.example/?a=1&b=2|)|Pxml-stylesheet|=%c2%85%c2%85&")
+  | 14: Set(c, "<?xml version='1.0' encoding=\"utf-8\"?><?xml-stylesheet  \n \u{e000}\u{10ffff}-\u{e9} <?>\n<xmlx\rb ='\u{7f}'  \n =\"&#x00000000020;&#00000000013;>\" xml:_  \n =\"&#xd;\na&#13;b\"/><?b\r?>",
+      "refused",
+      "refused")
+  | 15: Set(c, "<?xml\tversioersion=\"1.0\"  \n encoding='utf-8'?>  \n <!DOCTYPE\nc\tPUBLIC \"-//W3C//DTD X'1.0//EN\" \"http://x/\"><\u{6f22} title=\"\"/>\n<!--b-->",
+      "refused",
+      "refused")
+  | 16: Set(c, "<?b\r\u{fffd}\u{e000}\"\u{e9}?><b xml:xmlx = \"]\" title='\u{e9}\u{10000}]='><?a \u{2028}] \u{1f600}>?></b>",
+      "0|Pb|=%ef%bf%bd%ee%80%80\"%c3%a9|1:1|(b|@{http://www.w3.org/XML/1998/namespace}xmlx|=]|@title|=%c3%a9%f0%90%80%80]=|2:7|Pa|=%e2%80%a8]%20%f0%9f%98%80>|2:38|)",
+      "0|Pb|=%ef%bf%bd%ee%80%80\"%c3%a9|(b|@xml:xmlx|=]|@title|=%c3%a9%f0%90%80%80]=|Pa|=%e2%80%a8]%20%f0%9f%98%80>|)")
+  | 17: Set(c, "<?\u{e9}\ta\u{10ffff}>\u{7f}\u{1f600}?><!--\u{fffd}'--><c\n>'>\r\n\u{e9}>]&#x0000000005d;]]<![CDATA[=]]]></c><!--<\u{7f} <-->",
+      "0|P%c3%a9|=a%f4%8f%bf%bf>%7f%f0%9f%98%80|1:1|C%ef%bf%bd'|1:12|(c|1:21|T'>%0a%c3%a9>]]]]=]|2:2|)|C<%7f%20<|3:39",
+      "0|P%c3%a9|=a%f4%8f%bf%bf>%7f%f0%9f%98%80|C%ef%bf%bd'|(c|T'>%0a%c3%a9>]]]]=]|)|C<%7f%20<")
+  | 18: Set(c, "<?xml\r\nversion='1.0' ?>\r\n<c  \n >]\">]]\r?<!--& \u{1f600}b--><!--\u{85}-->>']]<!----><title\tx-y.z_1=\"&#x26;\"\r/></c>",
+      "0|(c|3:1|T]\">]]%0a?|4:3|C&%20%f0%9f%98%80b|5:2|C%c2%85|5:13|T>']]|5:21|C|5:25|(title|@x-y.z_1|=&|5:32|)|)",
+      "0|(c|T]\">]]%0a?|C&%20%f0%9f%98%80b|C%c2%85|T>']]|C|(title|@x-y.z_1|=&|)|)")
+  | 19: Set(c, "<x-y.z_1><?b\r?><a\u{301} xmlns\r\n=\"urn:&#x00000000074;wo\"/>]]b>]]]>>]</x-y.z_1>",
+      "refused",
+      "refused")
+  | 20: Set(c, "\t<x-y.z_1 b='\r\r\u{e000}&#x0A;'  \n xml:\u{e9}t\u{e9}=\"&&##x10000;&#10;\u{10ffff} ]\"></x-y.z_1 >\n",
+      "refused",
+      "refused")
+  | 21: Set(c, "<_\rxml:\t\n\"><!--\tba\u{1f600}--></_>\n<!--\t\r]\u{7f}-->",
+      "refused",
+      "refused")
+  | 22: Set(c, "<?\u{e9}\n=\u{e9}b?> <\u{e9}t\u{e9}><b></b ></\u{e9}t\u{e9}\n>",
+      "0|P%c3%a9|==%c3%a9b|1:1|(%c3%a9t%c3%a9|2:7|(b|2:12|)|)",
+      "0|P%c3%a9|==%c3%a9b|(%c3%a9t%c3%a9|(b|)|)")
+  | 23: Set(c, "<?xml\tversion='1.0'\tencoding=\"Utf-8\"?>  \n <!DOCTYPE\r\nb ><?b ?><!--<\u{6f22}\u{e000}'&\u{e000}----b><c\r\nxml:xmlx= \"\u{fffd}\t]\u{1f600}&#x03C;\"\ta\u{301}=\" \"  \n >\"  \n >]]&#93;\u{7f}<!--\r<--><?b\r\n\u{10ffff}'a\u{10ffff}\u{6f22}\u{e9}?>>&#x03e;\u{d7ff}&#93;&#x05d;>&#xd;>&#x5d;&#093;<\u{e9}t\u{e9}><!--\u{e000}--></\u{e9}t\u{e9}><\u{e9}t\u{e9}/></c><?\u{e9}\r\u{10000}?>>>>-&#x03e;</b><?\u{e9}\r\n\u{85}\u{6f22}\u{e9}\u{2028}\u{10ffff}\u{6f22}?>",
+      "refused",
+      "refused")
+  | 24: Set(c, "<?xml\r\nversion\r='1.0' encoding=\u{0}\r\n'utf-8'\rstandalone=\"no\"?><?\u{e9}?><c\r\na\u{301}=\"&#9;\n\r\n&#x3c;\r\n\"/>\r\n<?a\n?>",
+      "refused",
+      "refused")
+  END
+END Get11;
+
+PROCEDURE Get12(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<!----><!DOCTYPE\r\u{6f22}><c></c >  \n <?\u{e9}\n\u{d7ff}' \u{10000}?>",
+      "0|C|1:1|(c|2:3|)|P%c3%a9|=%ed%9f%bf'%20%f0%90%80%80|3:2",
+      "0|C|(c|)|P%c3%a9|=%ed%9f%bf'%20%f0%90%80%80")
+  | 1: Set(c, "\n<xmlx'/><?a  \n '\n\u{7f}?>",
+      "refused",
+      "refused")
+  | 2: Set(c, "<a\u{301}--></a\u{301}><?xml-styl\u{85}sheet\tb\u{10000}\u{e000}?>",
+      "refused",
+      "refused")
+  | 3: Set(c, "<?xml version='1.9'\r\nencoding='Utf-8'?><?xml-stylesheet \u{85}=b]\u{fffd} ?><!--=\u{10000}--><c ><!--&ba--></c ><!-- --><!--\u{d7ff}\u{10ffff}-->",
+      "0|Pxml-stylesheet|=%c2%85=b]%ef%bf%bd%20|2:19|C=%f0%90%80%80|2:44|(c|2:53|C&ba|2:57|)|C%20|2:72|C%ed%9f%bf%f4%8f%bf%bf|2:80",
+      "0|Pxml-stylesheet|=%c2%85=b]%ef%bf%bd%20|C=%f0%90%80%80|(c|C&ba|)|C%20|C%ed%9f%bf%f4%8f%bf%bf")
+  | 4: Set(c, "<!----><xmlx  \n />/>",
+      "refused",
+      "refused")
+  | 5: Set(c, "<\u{6f22}><?b ?></\u{6f22}><!----><!--\t\na-->",
+      "0|(%e6%bc%a2|1:1|Pb|=|1:4|)|C|1:14|C%09%0aa|1:21",
+      "0|(%e6%bc%a2|Pb|=|)|C|C%09%0aa")
+  | 6: Set(c, "<?xml version\r=\"1.0\"?><title  \n xmlns:q =\"&#0117;rn:two\" xmlx\n=']\u{e000}\u{2028}&#x02d;&#x20;'/><!--\u{e000}\u{1f600}]\u{7f}\u{fffd}\u{10000}--><?a  \n \"\u{6f22}?>",
+      "0|(title|@xmlx|=]%ee%80%80%e2%80%a8-%20|2:9|)|C%ee%80%80%f0%9f%98%80]%7f%ef%bf%bd%f0%90%80%80|4:22|Pa|=\"%e6%bc%a2|4:35",
+      "0|(title|@xmlns:q|=urn:two|@xmlx|=]%ee%80%80%e2%80%a8-%20|)|C%ee%80%80%f0%9f%98%80]%7f%ef%bf%bd%f0%90%80%80|Pa|=\"%e6%bc%a2")
+  | 7: Set(c, "<?xml v<!rsion=\"1.1\" encoding=\"Utf-8\"  \n standalone=\"no\"?>\r<!-- --><c\rxmlns:p=\"http://x.example/?a=1&#x026;b=2\"\rxmlns:q= \"urn:two\"><q:\u{6f22} c=\"\u{2028}\"\t\u{e9}t\u{e9}=  \n \"\n\" ><!--\u{e9}\"--></q:\u{6f22}></c><?a\t\u{e9}b\u{e000}?>",
+      "refused",
+      "refused")
+  | 8: Set(c, "<?xml version=\"1.9\"--?><XML\n></XML><?a\t\u{85}-?>",
+      "refused",
+      "refused")
+  | 9: Set(c, "  \n <\u{6f22}\r\n\u{e9}t\u{e9}\r\n='\t\r&#00000000010;'\nc =\"]'\" xml:xmlx='\u{6f22}\r=&#1114111; '/><?b\r=?><?xml-stylesheet\na]a?>",
+      "0|(%e6%bc%a2|@%c3%a9t%c3%a9|=%20%20%0a|@c|=]'|@{http://www.w3.org/XML/1998/namespace}xmlx|=%e6%bc%a2%20=%f4%8f%bf%bf%20|2:2|)|Pb|==|7:16|Pxml-stylesheet|=a]a|8:4",
+      "0|(%e6%bc%a2|@%c3%a9t%c3%a9|=%20%20%0a|@c|=]'|@xml:xmlx|=%e6%bc%a2%20=%f4%8f%bf%bf%20|)|Pb|==|Pxml-stylesheet|=a]a")
+  | 10: Set(c, "<?xml\tversion='1.0'\tencoding='utf-8'  \n ?><!--= \t\r\n\r\n<--><title p:X<'ab&apos;'\rxmlns:p\r=\"urn:two\">\u{fffd}<![CDATA[\u{e000}]]>\"&#x0000000003c;&#093;&#093;<!--\u{10ffff} \u{2028}'--><p:c\t\u{6f22}='' ></p:c ><\u{6f22}><?\u{e9} '\n\u{10ffff}-\u{2028}?></\u{6f22}>]]]\r\u{10000}\u{6f22}>>]]]</title\t>",
+      "refused",
+      "refused")
+  | 11: Set(c, "<!--\u{2028}\u{e000}\t'<\u{fffd}--><b >\u{6f22}='&#xd;\n]'><b/><x-y.z_1><?a\r\nb?></x-y.z_1></b><!--<\"\u{1f600}\r\u{7f}-->",
+      "0|C%e2%80%a8%ee%80%80%09'<%ef%bf%bd|1:1|(b|1:14|T%e6%bc%a2='%0d%0a]'>|1:18|(b|2:4|)|(x-y.z_1|2:8|Pa|=b|2:17|)|)|C<\"%f0%9f%98%80%0a%7f|3:18",
+      "0|C%e2%80%a8%ee%80%80%09'<%ef%bf%bd|(b|T%e6%bc%a2='%0d%0a]'>|(b|)|(x-y.z_1|Pa|=b|)|)|C<\"%f0%9f%98%80%0a%7f")
+  | 12: Set(c, "<?a '\u{e9}\r\u{10000}\u{7f}'?><!--\u{7f}]\u{1f600}--><xmlx:xmlx\txmlns:p=\"urn&#x03a;two\" xmlns ='urn&#x03A;two' xmlns:xmlx=  \n \"urn&#58;one\"/>",
+      "0|Pa|='%c3%a9%0a%f0%90%80%80%7f'|1:1|C%7f]%f0%9f%98%80|2:6|({urn:one}xmlx|2:16|)",
+      "0|Pa|='%c3%a9%0a%f0%90%80%80%7f'|C%7f]%f0%9f%98%80|(xmlx:xmlx|@xmlns:p|=urn:two|@xmlns|=urn:two|@xmlns:xmlx|=urn:one|)")
+  | 13: Set(c, "<x-y.z_1 xmlns\t=\t\";:two\"\r\nxml:c=\"= &amp;\u{85}\">]]</x-y.z_1><!--\u{d7ff}b\n\u{1f600}\"-->",
+      "0|({;:two}x-y.z_1|@{http://www.w3.org/XML/1998/namespace}c|==%20&%c2%85|1:1|T]]|2:18|)|C%ed%9f%bfb%0a%f0%9f%98%80\"|2:30",
+      "0|(x-y.z_1|@xmlns|=;:two|@xml:c|==%20&%c2%85|T]]|)|C%ed%9f%bfb%0a%f0%9f%98%80\"")
+  | 14: Set(c, "<?a\t\u{10ffff}\n\u{1f600}?>\r<xmlx:xmxmlns:xmlx=\"urn:two\" xmlns:q='&#000000000104;ttp://x.example/?a=1&#38;b=2' xmlns=\"urn:two\" /><!--\u{d7ff}\u{e000}-->",
+      "refused",
+      "refused")
+  | 15: Set(c, "<?xml version  \n =\"1.9\"\nencoding=\n\"Utf-8\" standalone=\r\"no\"?><!--\u{7f}--><_\rxmlx='\u{2028}&#x0000000003c;\u{e9}\r' ><c\n/>]]&#x0000000005D;]]&#x5D;&#x5D;>]]</_>  \n ",
+      "0|C%7f|5:7|(_|@xmlx|=%e2%80%a8<%c3%a9%20|5:15|(c|7:4|)|T]]]]]]]>]]|8:3|)",
+      "0|C%7f|(_|@xmlx|=%e2%80%a8<%c3%a9%20|(c|)|T]]]]]]]>]]|)")
+  | 16: Set(c, "<?xml verml version=\"1.0\"\nenc<?ding='utf-8'?><b\na = \"\u{2028}]]\u{7f}\u{d7ff}\"/><?b -b\t?>",
+      "refused",
+      "refused")
+  | 17: Set(c, "<?xml\rversion='1.1' encoding<!DOCTYPE a>'utf-80'?><?xml-stylesheet \u{d7ff}?b?><XML  \n _=\"\">?\u{e9}]</XML><!--?\u{e9}<]-->\n",
+      "refused",
+      "refused")
+  | 18: Set(c, "<?xml version=\"1.1\"\rencoding=\"UTF-8\"?><XML xmlns:p=\"urn:on&#0101;\" x-y.z_1='\r\n]\u{2028}' a=\"\u{e000}\u{2028}&#00000000028450;&#x27;\u{2028}\" xmlns:xmlx=\"http://x.example/?a=1&#x00000000026;b=2\" ><xmlx:a\u{301}\n/></XML> \t",
+      "0|(XML|@x-y.z_1|=%20]%e2%80%a8|@a|=%ee%80%80%e2%80%a8%e6%bc%a2'%e2%80%a8|2:19|({http://x.example/?a=1&b=2}a%cc%81|3:90|)|)",
+      "0|(XML|@xmlns:p|=urn:one|@x-y.z_1|=%20]%e2%80%a8|@a|=%ee%80%80%e2%80%a8%e6%bc%a2'%e2%80%a8|@xmlns:xmlx|=http://x.example/?a=1&b=2|(xmlx:a%cc%81|)|)")
+  | 19: Set(c, "<!--<--><_><?b?><!--\u{85}\r\u{2028}\"\u{10ffff}b--><XML xmlns:xmlx='urn:&#0000000&#xFFFE;0116;wo'><?a \u{e9}\u{7f}&\"?><?\u{e9}\r\u{d7ff}\u{e000}=?><?\u{e9}\r?><xmlx:_><?\u{e9} =\u{e000}=\u{e000}?><?a  \n \u{fffd}>?><?a\t\u{10ffff}\r\n?></xmlx:_  \n ><!--=\u{2028}]--><a\u{301}/><a\u{301}></a\u{301}></XML ><?xml-stylesheet\r\n=-?></_>",
+      "refused",
+      "refused")
+  | 20: Set(c, "<?xml--n='1.1'?><title b=\"\u{7f}\r\n\r\n\u{2028}\"<!DOCTYPE a &lt;YSTEM \"s\"> XML=\"\u{fffd}\u{2028}\u{10ffff}\"/>\r\n\r\n",
+      "refused",
+      "refused")
+  | 21: Set(c, "<XML><!--a b>\"-->]<![CDATA[=&?]]>&#00000000060;]]</XML>",
+      "0|(XML|1:1|Ca%20b>\"|1:6|T]=&?<]]|1:18|)",
+      "0|(XML|Ca%20b>\"|T]=&?<]]|)")
+  | 22: Set(c, "<?a >\u{1f600}?><!--<ab\u{e000}>--><xmlx>><mlx>><xmlx\t><xmlx xml:x-y.z_1=\n\"\t&#x022;]\"\txml:\u{6f22}= \"]\u{6f22}\u{85}\u{6f22}&lt;\u{e9}\"></xmlx\r\n></xmlx></xmlx><?xml-stylesheet\n'\u{85}\"b<?>",
+      "refused",
+      "refused")
+  | 23: Set(c, "<!--\u{e9}]&--> <a\r\nxm<a\r\nxml:X#x22;\rb a=\"1\"\" _= '\u{1f600}\u{e000}\u{10ffff}'\nxml:_='\"\u{d7ff}'></a\r>\n<?a \u{fffd}?\u{85}b?>",
+      "refused",
+      "refused")
+  | 24: Set(c, "<!-- a-]]<--><\u{6f22}/>  \n ",
+      "0|C%20a-]]<|1:1|(%e6%bc%a2|1:14|)",
+      "0|C%20a-]]<|(%e6%bc%a2|)")
+  END
+END Get12;
+
+PROCEDURE Get13(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<?xml version=' encoding =\n'Utf-8'\nstandalone='yes'?> <!----><XML\rxml:XML =\"&#x03c;\u{10000}\n\"><?b  \n ]\u{10ffff}&\r]?><!--\u{6f22}- \u{7f}--><a><title /></a\t><XML\r\nxmlns:q='urn:two'\r/>\u{e000}]o'\r/>\u{e000}]]]]]]&#x3E;]></XML >\r\n",
+      "refused",
+      "refused")
+  | 1: Set(c, "<!--]'--><?\u{e9}\r= >\u{10000}<\u{6f22}></\u{6f22}><?]xml-stylesheet ?\u{fffd}'\r?>",
+      "refused",
+      "refused")
+  | 2: Set(c, "<?xml version= \"1.0\" standalone=\r\n'no'?><XML xml:x-y.z_1=\"\n\u{10000}\"><_ xmlx='&amp;\u{10ffff}'><!--b--><c\nx-y.z_1=''/>]]</_><\u{e9}t\u{e9} xmlns=\"u&#0114;n:one\"\ra\u{301}='= >' /></XML> \n",
+      "0|(XML|@{http://www.w3.org/XML/1998/namespace}x-y.z_1|=%20%f0%90%80%80|2:7|(_|@xmlx|=&%f4%8f%bf%bf|3:4|Cb|3:21|(c|@x-y.z_1|=|3:29|)|T]]|4:13|)|({urn:one}%c3%a9t%c3%a9|@a%cc%81|==%20>|4:19|)|)",
+      "0|(XML|@xml:x-y.z_1|=%20%f0%90%80%80|(_|@xmlx|=&%f4%8f%bf%bf|Cb|(c|@x-y.z_1|=|)|T]]|)|(%c3%a9t%c3%a9|@xmlns|=urn:one|@a%cc%81|==%20>|)|)")
+  | 3: Set(c, "<!---\n\t-->\r<b  -->\r<b  \n xmlns=\"u&#114;n:one\"/>  \n ",
+      "refused",
+      "refused")
+  | 4: Set(c, "<c/&<!--\u{85}\n><-->  \n ",
+      "refused",
+      "refused")
+  | 5: Set(c, "  \n <title/><?a?><?a\n\u{d7ff}aa?>",
+      "0|(title|2:2|)|Pa|=|2:10|Pa|=%ed%9f%bfaa|2:15",
+      "0|(title|)|Pa|=|Pa|=%ed%9f%bfaa")
+  | 6: Set(c, "<?b\n?><\u{6f22} XML=\"\u{7f}>\" xml:bxml:b=\"&#xe000; \r?\u{e000}\"></\u{6f22}><!--\n?-->",
+      "refused",
+      "0|Pb|=|(%e6%bc%a2|@XML|=%7f>|@xml:bxml:b|=%ee%80%80%20%20?%ee%80%80|)|C%0a?")
+  | 7: Set(c, "<?xml\nversion='1.0' encodi<a/>tf-8'?><!DOCTYPE \u{6f22}\nSYST<?xml version=\"1.0\"?>EM\r\"a'<&>\"><_ \u{e9}t\u{e9}='\u{fffd}]-\u{10ffff}'/><!---->",
+      "refused",
+      "refused")
+  | 8: Set(c, "<?xml version=\t\"1.9\"\nencoding ='Utf-8'?><\u{6f22}><!---->]]=&#x0000000003E;]]&#13;]]]]<![CDATA[\u{e000}\u{6f22}>\u{e000}]]>&#28450;\u{d7ff}</\u{6f22}\r><!--\u{1f600}\tb\u{1f600}\u{10000}--><?xml-stylesheet?>",
+      "0|(%e6%bc%a2|2:20|C|2:23|T]]=>]]%0d]]]]%ee%80%80%e6%bc%a2>%ee%80%80%e6%bc%a2%ed%9f%bf|2:30|)|C%f0%9f%98%80%09b%f0%9f%98%80%f0%90%80%80|3:2|Pxml-stylesheet|=|3:14",
+      "0|(%e6%bc%a2|C|T]]=>]]%0d]]]]%ee%80%80%e6%bc%a2>%ee%80%80%e6%bc%a2%ed%9f%bf|)|C%f0%9f%98%80%09b%f0%9f%98%80%f0%90%80%80|Pxml-stylesheet|=")
+  | 9: Set(c, "<?xml\tversion='1.9'?>   \n <c  \n xmlns='urn& p:a=\"1\"0000058;&#000000000116;&#0119;o'  \n XML=\" \"><!--- &a -->&#93;&#93;]]]&#x5d;&#00000000093;&#x3c;]]</c\n>\n<!--\u{85}]\u{fffd}\r\u{e9} -->",
+      "refused",
+      "refused")
+  | 10: Set(c, "<!--\r\u{e9}\u{10ffff} \u{fffd}--><x-y.z_1><!--]]>\r\n\"]\u{e9}--><?a?>.z_1>",
+      "refused",
+      "refused")
+  | 11: Set(c, "<?xml version=\"1.9\"\r\nencoding=\"utf-8\"\t?>\r<c title\r=\r\n'&#x03f;\t\u{e9}\u{7f}\u{10000}]'\nXML=\"\t\"  \n ><\u{e9}t\u{e9}>]?&#00000000093;a<!--\"\u{6f22}\u{6f22}>\r\n-->\u{7f}\u{85}<![CDATA[a&]]>\n<![CDATA[\u{10ffff}=\u{e000}>]]></\u{e9}t\u{e9}></c>",
+      "0|(c|@title|=?%20%c3%a9%7f%f0%90%80%80]|@XML|=%20|3:1|(%c3%a9t%c3%a9|7:3|T]?]a|7:8|C\"%e6%bc%a2%e6%bc%a2>%0a|7:25|T%7f%c2%85a&%0a%f4%8f%bf%bf=%ee%80%80>|8:4|)|)",
+      "0|(c|@title|=?%20%c3%a9%7f%f0%90%80%80]|@XML|=%20|(%c3%a9t%c3%a9|T]?]a|C\"%e6%bc%a2%e6%bc%a2>%0a|T%7f%c2%85a&%0a%f4%8f%bf%bf=%ee%80%80>|)|)")
+  | 12: Set(c, "<]]--\u{1b}\"--> <XML><ML></XML>",
+      "refused",
+      "refused")
+  | 13: Set(c, "<?xml-stylesheet ='?><!--\u{10000}\u{10ffff}\u{10000} <--><XML\txmlns:p\t= \"urn:&#x6F;ne\"\r\n/><!----><?a\n?]\r>\u{2028}\r?>",
+      "0|Pxml-stylesheet|=='|1:1|C%f0%90%80%80%f4%8f%bf%bf%f0%90%80%80%20<|1:22|(XML|1:34|)|C|2:3|Pa|=?]%0a>%e2%80%a8%0a|2:10",
+      "0|Pxml-stylesheet|=='|C%f0%90%80%80%f4%8f%bf%bf%f0%90%80%80%20<|(XML|@xmlns:p|=urn:one|)|C|Pa|=?]%0a>%e2%80%a8%0a")
+  | 14: Set(c, "<\u{6f22}\tXML=\n\"\u{e000}\"\txmlns:q='http://x.e&#120;ample/?a&#061;1&#x026;b=2'></\u{6f22}>",
+      "0|(%e6%bc%a2|@XML|=%ee%80%80|1:1|)",
+      "0|(%e6%bc%a2|@XML|=%ee%80%80|@xmlns:q|=http://x.example/?a=1&b=2|)")
+  | 15: Set(c, "<!--\t \r=--><!DOCTYPE  \n a\u{301}PE  \n a\u{301}\r\nSYSTEM  \n '\u{e9}\"'><XML/> ",
+      "refused",
+      "refused")
+  | 16: Set(c, "<p:_\nxmlns:p='urn:one'><\u{6f22}><?\u{fffe}xml-stylesheet\n]\u{7f}\u{fffd}?></\u{6f22}></p:_>",
+      "refused",
+      "refused")
+  | 17: Set(c, "<b\n><!--b\u{10ffff}--></b><!---->",
+      "0|(b|1:1|Cb%f4%8f%bf%bf|2:2|)|C|2:15",
+      "0|(b|Cb%f4%8f%bf%bf|)|C")
+  | 18: Set(c, "<?xml\tversion='1.1' encoding=\"UTF-8\"?><!\n--><?b\n=\t\u{10ffff}]\u{10ffff}?><c\nxmlns='urn:one'><?b\r\u{e9}\u{10000}??></c><!--\u{2028}b\u{85}\u{e9}\u{10000}--><?\u{e9} ab\u{6f22}\u{e9}?>",
+      "refused",
+      "refused")
+  | 19: Set(c, "<!--\u{2028}\u{e9}\u{10000}--><a\" \n xml:xmlx=\"\r?\r\n\u{1f600}b\" c='a\u{10ffff}\u{6f22}\n' />",
+      "refused",
+      "refused")
+  | 20: Set(c, "\n<x-y.z_1 xmlns:p  \n ='urn:&#000000000116;w&#111;'/>  \n <?xml-stylesheet\t&\u{85}\"\u{85}b\u{2028}?>",
+      "0|(x-y.z_1|2:1|)|Pxml-stylesheet|=&%c2%85\"%c2%85b%e2%80%a8|4:2",
+      "0|(x-y.z_1|@xmlns:p|=urn:two|)|Pxml-stylesheet|=&%c2%85\"%c2%85b%e2%80%a8")
+  | 21: Set(c, "<?b \u{7f}\u{6f22}\u{85}\u{2028}<!--\u{e9}\u{d7ff}--><b/>",
+      "refused",
+      "refused")
+  | 22: Set(c, "<?xml/ylesheet\n]>\u{2028}\u{e000}\u{fffd}\r\n?>0!--\">\"--><title \u{e9}t\u{e9}= '\u{7f}]-&#x26;&#xd7ff;'\t></title><!--\t a=\"1\"a\n\t?\u{e000}--><?\u{e9}\r\n?\u{e000}\u{85}]\u{10000}b?>",
+      "refused",
+      "refused")
+  | 23: Set(c, "<_ xmlns=\"urn:one\"><title xml:b='\u{7f}' xml:x-y.z_1= \"&#93;-\r\n=\u{85}&#x000000000A;\"  \n xml:XML='>'><b\txml:x-y.z_1 =\"&#x0000000003c;\u{fffd}\t&#x027;\"\txmlns:q='&#x75;rn&#x3A;tw&#x6F;'></b\r\n></title></_>",
+      "0|({urn:one}_|1:1|({urn:one}title|@{http://www.w3.org/XML/1998/namespace}b|=%7f|@{http://www.w3.org/XML/1998/namespace}x-y.z_1|=]-%20=%c2%85%0a|@{http://www.w3.org/XML/1998/namespace}XML|=>|1:20|({urn:one}b|@{http://www.w3.org/XML/1998/namespace}x-y.z_1|=<%ef%bf%bd%20'|3:14|)|)|)",
+      "0|(_|@xmlns|=urn:one|(title|@xml:b|=%7f|@xml:x-y.z_1|=]-%20=%c2%85%0a|@xml:XML|=>|(b|@xml:x-y.z_1|=<%ef%bf%bd%20'|@xmlns:q|=urn:two|)|)|)")
+  | 24: Set(c, "<?xml version=\"1.0\"\r\nenc p:a=\"1\"oding=\"utf-8\"?><XML  \n xmlns:xmlx=\"urn:two\" ><?b  \n ?></XML>",
+      "refused",
+      "refused")
+  END
+END Get13;
+
+PROCEDURE Get14(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<?xml\tversion= '1.0'\t?><\u{6f22} xmlx=\"'\n\u{7f}a\t\" x-y.z\" x-y.z_1\n=\"\u{d7ff}\u{7f} ]&#x0000000007f;\u{e000}\"/><?b\r]=\u{6f22}\r\t?>",
+      "refused",
+      "refused")
+  | 1: Set(c, "<?xml  \n version\r\n=\"1.0\" encoding=\"Utf-8\"\tstandalone='no'?><p:a  \n xmlns:p= 'urn:&#x074;&#x77;&#x0000000006F;'\r\n><p:x-y.z_1\t\u{6f22}=']b'\r\n>?\u{10000}>\t\u{d7ff}</p:x-y.z_1></p:a>  \n <?xml-stylesheet?>",
+      "0|({urn:two}a|3:42|({urn:two}x-y.z_1|@%e6%bc%a2|=]b|5:2|T?%f0%90%80%80>%09%ed%9f%bf|6:2|)|)|Pxml-stylesheet|=|7:2",
+      "0|(p:a|@xmlns:p|=urn:two|(p:x-y.z_1|@%e6%bc%a2|=]b|T?%f0%90%80%80>%09%ed%9f%bf|)|)|Pxml-stylesheet|=")
+  | 2: Set(c, "<c\r\nxml:\u{e9}t\u{e9}\n=\"\u{6f22}>\r\n\" xml:xmlx\r=\"&\"&#x0000000006f22;]&#x05d;\r&#00000000010;&#038;\"\nxml:b=\"\" xmlns='urn:one'><c\txml:\u{e9}t\u{e9}=\t\"\u{6f22}\u{fffd}\u{e9} >\">?&#x0?>000000026;\u{7f}\u{d7ff}=]]\u{10000}><!--\r\n\"a\"--></c\r\n></c>\r ",
+      "refused",
+      "refused")
+  | 3: Set(c, "<!--\u{e000}\u{6f22}\u{85}--><XML b=\r\">'&#x22;\"><<a>x-y.z_1/></XML>\n<?a  \n ='\t  ?>",
+      "refused",
+      "refused")
+  | 4: Set(c, "<!--\n--><XML _= 'a\t\n\r\n'><\u{6f22} xmlns:q=\"urn:two\"><?b\r\u{1f600}\u{d7ff}\t\rb?><b\r\nq:a\u{301}=\"\" q:\u{e9}t\u{e9}=\"=?\u{85}\u{10000}\"/>&#62;\u{7f}<q:title a\u{301}\t=\"-\" /></\u{6f22}\r\n>] ]]]<?\u{e9}\r=?></XML>  \n <!---->",
+      "0|C%0a|1:1|(XML|@_|=a%20%20%20|2:4|(%e6%bc%a2|4:3|Pb|=%f0%9f%98%80%ed%9f%bf%09%0ab|4:24|(b|@{urn:two}a%cc%81|=|@{urn:two}%c3%a9t%c3%a9|==?%c2%85%f0%90%80%80|6:4|)|T>%7f|7:23|({urn:two}title|@a%cc%81|=-|7:29|)|)|T]%20]]]|8:2|P%c3%a9|==|8:7|)|C|10:2",
+      "0|C%0a|(XML|@_|=a%20%20%20|(%e6%bc%a2|@xmlns:q|=urn:two|Pb|=%f0%9f%98%80%ed%9f%bf%09%0ab|(b|@q:a%cc%81|=|@q:%c3%a9t%c3%a9|==?%c2%85%f0%90%80%80|)|T>%7f|(q:title|@a%cc%81|=-|)|)|T]%20]]]|P%c3%a9|==|)|C")
+  | 5: Set(c, "<?b\t\u{10ffff}a \"=??>&#0;?><xm;lx\n>]&#00000000038;a&;\u{d7ff}<![CDATA[]]>]<![CDATA[b\u{1f600}]]>]]&#x05D;&#x05d;</xmlx><!--\rb]\u{2028}=-->",
+      "refused",
+      "refused")
+  | 6: Set(c, "<?xml\tversion ='1.1'\rencoding=\"Utf-8\"?><!-- ]--><c>]]&#</c> <?a\na??>",
+      "refused",
+      "refused")
+  | 7: Set(c, "<!--\r\n<--><!--\u{1f600}\u{85}\u{d7ff}\n--><xmlx  \n xmlns:xmlx\t=\r'http://x.example/?a=1&#x026;&#098;=2'/><!--\u{7f}<\"a-->",
+      "0|C%0a<|1:1|C%f0%9f%98%80%c2%85%ed%9f%bf%0a|2:5|(xmlx|3:4|)|C%7f<\"a|5:41",
+      "0|C%0a<|C%f0%9f%98%80%c2%85%ed%9f%bf%0a|(xmlx|@xmlns:xmlx|=http://x.example/?a=1&b=2|)|C%7f<\"a")
+  | 8: Set(c, " <a\u{301}\txmlns:xmlx=\r\n'urn:&#x06F;&#000000&#0;000110;e'/><?a\r\u{6f22}\u{7f}'?><?xml-stylesheet\t]\u{fffd} b??>",
+      "refused",
+      "refused")
+  | 9: Set(c, "<?xml version=\r\r\n\"1.9\"\nencoding =\"Utf-8\"?><!--<<\u{d7ff}\u{10ffff}b--b xml:x-y.z_1=\"&#093;\" xml:XML=\"\u{6f22}\tb\r>\r<?xml-stylesheet  \n =\u{10ffff}??>",
+      "refused",
+      "refused")
+  | 10: Set(c, "<?xml version='1.9' encoding='utf-8' standalone='yes'?>\r\n<XML\r\nxml:a\u{301}=\" -\u{10ffff}\r\n\t=\"  \n xmlns=\n''>\u{2028}&#093;&#93;\u{6f22}<!--  --></XML> \r",
+      "0|(XML|@{http://www.w3.org/XML/1998/namespace}a%cc%81|=%20-%f4%8f%bf%bf%20%20=|2:1|T%e2%80%a8]]%e6%bc%a2|6:4|C%20%20|6:17|)",
+      "0|(XML|@xml:a%cc%81|=%20-%f4%8f%bf%bf%20%20=|@xmlns|=|T%e2%80%a8]]%e6%bc%a2|C%20%20|)")
+  | 11: Set(c, "<?xml\nversion=\"1.9\r\n\"\rstandalone='yes'?><XML\tb=\"\u{e000}\"></XML><!--<<>\"-->",
+      "refused",
+      "refused")
+  | 12: Set(c, "<?a<a>b\"<?><\ra\u{301} /><?b\r\n\u{7f}?>",
+      "refused",
+      "refused")
+  | 13: Set(c, "\t<!--\u{1f600}--><c/>",
+      "0|C%f0%9f%98%80|1:2|(c|1:10|)",
+      "0|C%f0%9f%98%80|(c|)")
+  | 14: Set(c, "<!--?''--><x-y.z_1  \n XML=\"\r\n\u{10000}\u{1f600}\u{10ffff}\t\u{1f600}\"/>\r\n<!---->",
+      "0|C?''|1:1|(x-y.z_1|@XML|=%20%f0%90%80%80%f0%9f%98%80%f4%8f%bf%bf%20%f0%9f%98%80|1:11|)|C|4:1",
+      "0|C?''|(x-y.z_1|@XML|=%20%f0%90%80%80%f0%9f%98%80%f4%8f%bf%bf%20%f0%9f%98%80|)|C")
+  | 15: Set(c, "<?xml\tversion  \n =\"1.1\" standalone=  \n \"yes\"?>\n<\u{6f22} >\n><![CDATA[\u{7f}\u{e000}<!]<!----><!----></\u{6f22}\n>",
+      "refused",
+      "refused")
+  | 16: Set(c, "<!----><_ /><?xml-stylesheet \u{1f600}>\" ]\u{d7ff}?>",
+      "0|C|1:1|(_|1:8|)|Pxml-stylesheet|=%f0%9f%98%80>\"%20]%ed%9f%bf|1:13",
+      "0|C|(_|)|Pxml-stylesheet|=%f0%9f%98%80>\"%20]%ed%9f%bf")
+  | 17: Set(c, "<?b\r?><\u{6f22}><!\n--></\u{6f22}><!--\"\t\u{7f}>\r\n]-->",
+      "refused",
+      "refused")
+  | 18: Set(c, "<1>]a]]]]]]]</x-y.z_1 > ",
+      "refused",
+      "refused")
+  | 19: Set(c, "\r<p:\u{e9}t\u{e9}\na\r= \"\r\n\r\" xmlns:p =\"&#x00000000075;&#114;n&#x0000000003A;two\"\t\u{e9}t\u{e9}=\"]>\r\n\"\r\nxmlns:xmlx=\n\"htt&#112;://x.exampl&#x65;/?a=1&#x00000000026;b&#61;2\"/>",
+      "0|({urn:two}%c3%a9t%c3%a9|@a|=%20%20|@%c3%a9t%c3%a9|=]>%20|2:1|)",
+      "0|(p:%c3%a9t%c3%a9|@a|=%20%20|@xmlns:p|=urn:two|@%c3%a9t%c3%a9|=]>%20|@xmlns:xmlx|=http://x.example/?a=1&b=2|)")
+  | 20: Set(c, "<?xml\r>ersion=\"1.1\"  \n encoding=\t\"UTF-8\"?><xmlx:XML xmlns:xmlx='urn:two'/>",
+      "refused",
+      "refused")
+  | 21: Set(c, "<?xml\rversion=  <\"1.0\" standalone=\"yes\"?><xmlx  \n xmlns:p='urn:one'/>",
+      "refused",
+      "refused")
+  | 22: Set(c, "<title xmlns:xmlx=\n'urn&#58;two'\r\n>>>]>\r&#xFFFD;<![CDATA[\u{10ffff}\u{85}\u{1f600}\r]]><xmlx:c>]]\u{85}]]\r]]<?b?><!--\u{d7ff}\u{7f}-->\u{2028}&#x5D;a<![CDATA[&-a\n]]>\t]]]]]&#060;</xmlx:c><?a\r\u{1f600}\n?></title><!--\t\n&-\t--><?xml-stylesheet \u{85}?>",
+      "0|(title|1:1|T>>]>%0a%ef%bf%bd%f4%8f%bf%bf%c2%85%f0%9f%98%80%0a|3:2|({urn:two}c|5:4|T]]%c2%85]]%0a]]|5:12|Pb|=|6:3|C%ed%9f%bf%7f|6:8|T%e2%80%a8]a&-a%0a%09]]]]]<|6:17|)|Pa|=%f0%9f%98%80%0a|7:25|)|C%09%0a&-%09|9:11|Pxml-stylesheet|=%c2%85|10:7",
+      "0|(title|@xmlns:xmlx|=urn:two|T>>]>%0a%ef%bf%bd%f4%8f%bf%bf%c2%85%f0%9f%98%80%0a|(xmlx:c|T]]%c2%85]]%0a]]|Pb|=|C%ed%9f%bf%7f|T%e2%80%a8]a&-a%0a%09]]]]]<|)|Pa|=%f0%9f%98%80%0a|)|C%09%0a&-%09|Pxml-stylesheet|=%c2%85")
+  | 23: Set(c, "<?a ?]]\u{d7ff}b><\u{e9}t\u{e9}><!--=]--></\u{e9}t\u{e9}</\u{e9}t\u{e9}>",
+      "refused",
+      "refused")
+  | 24: Set(c, "<!--\n> \u{e000}-]--><xmlx><?\u{e9} \u{85}&nbsp;?><!--\u{10ffff}<--></xmlx><!--\u{7f}?\"--> ",
+      "0|C%0a>%20%ee%80%80-]|1:1|(xmlx|2:9|P%c3%a9|=%c2%85&nbsp;|2:15|C%f4%8f%bf%bf<|2:28|)|C%7f?\"|2:44",
+      "0|C%0a>%20%ee%80%80-]|(xmlx|P%c3%a9|=%c2%85&nbsp;|C%f4%8f%bf%bf<|)|C%7f?\"")
+  END
+END Get14;
+
+PROCEDURE Get15(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<?xml\r\nversion=\t\"1.9\" ?><!--\u{10000}--><xmlx\r\n><xmlx><![CDATA[\u{10000}]\u{2028}\u{7f}&\t]]>&#x2d;</xmlx\r></xmlx\n>",
+      "0|C%f0%90%80%80|2:18|(xmlx|2:26|(xmlx|3:2|T%f0%90%80%80]%e2%80%a8%7f&%09-|3:17|)|)",
+      "0|C%f0%90%80%80|(xmlx|(xmlx|T%f0%90%80%80]%e2%80%a8%7f&%09-|)|)")
+  | 1: Set(c, "<?xml version=\"1.1\"?>\r<xmlx x1\"l:a=\"?]\u{6f22}\u{10ffff}&#034;&#xD;\n\"\r\ntitle=\n\">\" x-y.z_1=\t\"\u{d7ff}\"\r\np:XML\r=']\r\n\u{7f}'\np:\u{6f22}\r=\"&#x0D7FF;\"\r\np:\u{e9}t\u{e9}='\n]&#xa;\u{e9}'\nxmlns:p\r\n='urn:one'/><?b \u{85}\u{6f22}\n?\u{10ffff}]?><!--\t\u{7f}\u{2028}\u{e000}-->",
+      "refused",
+      "refused")
+  | 2: Set(c, "<!--\r\n\n\u{2028}--><b\n></b><!/b><!--\u{fffd}\"-->",
+      "refused",
+      "refused")
+  | 3: Set(c, "<?a  \n <\"]>?><_><?a?>?\u{85}<\u{6f22}\nx-y.z_1=\"b\u{d7ff}\u{85}\u{e000}\u{d7ff} \"\tb='\u{fffd}&#x026;=a?'\txml:\u{e9}t\u{e9}=\"\u{2028}\"\ntitle\t=\"\u{6f22}\u{7f}\u{6f22}\"\t/><!-- ]-\u{e9}<\u{1f600}--><?xml-stylesheet\n'\r\n?]' ?><!--=--></_>\n<?b\r\n]\"?>",
+      "0|Pa|=<\"]>|1:1|(_|2:8|Pa|=|2:11|T?%c2%85|2:16|(%e6%bc%a2|@x-y.z_1|=b%ed%9f%bf%c2%85%ee%80%80%ed%9f%bf%20|@b|=%ef%bf%bd&=a?|@{http://www.w3.org/XML/1998/namespace}%c3%a9t%c3%a9|=%e2%80%a8|@title|=%e6%bc%a2%7f%e6%bc%a2|2:18|)|C%20]-%c3%a9<%f0%9f%98%80|4:16|Pxml-stylesheet|='%0a?]'%20|4:29|C=|6:7|)|Pb|=]\"|7:1",
+      "0|Pa|=<\"]>|(_|Pa|=|T?%c2%85|(%e6%bc%a2|@x-y.z_1|=b%ed%9f%bf%c2%85%ee%80%80%ed%9f%bf%20|@b|=%ef%bf%bd&=a?|@xml:%c3%a9t%c3%a9|=%e2%80%a8|@title|=%e6%bc%a2%7f%e6%bc%a2|)|C%20]-%c3%a9<%f0%9f%98%80|Pxml-stylesheet|='%0a?]'%20|C=|)|Pb|=]\"")
+  | 4: Set(c, "<?xml\nversion\t\r'1.0'\r\nencoding  \n =\"utf-8\"\tstandalone='no'?><?a \u{2028}?>  \n <b/>\r\n ",
+      "refused",
+      "refused")
+  | 5: Set(c, "<XML\rx-y.z_1='' c<a/>A;\u{d7ff}&#08232;=\"\t\u{6f22}=\r'' b=\"\u{6f22}&#34;\">]]]&#x03e;<![CDATA[]\u{7f}\u{e9}\r]]></XML>",
+      "refused",
+      "refused")
+  | 6: Set(c, "<!--\r--><_><?\u{e9}?>]]&#93;><?a\rb>?></_>",
+      "0|C%0a|1:1|(_|2:4|P%c3%a9|=|2:7|T]]]>|2:12|Pa|=b>|2:20|)",
+      "0|C%0a|(_|P%c3%a9|=|T]]]>|Pa|=b>|)")
+  | 7: Set(c, "<?xml\nversion='1.0' encoding=\"utf-8\" ?]]> <\u{6f22} _='' x-y.z_1\t=\r'>\t&amp;]\r\n?'\nxmlx\t=''><a xml:_= '' xml:b=' &apos;\u{fffd}'/><title xmlns:p= \"urn:two\"></title ><XML\r\nxmlns:q=\r'http://x.example&#x02f;?a&#61;1&#038;b=2'\txmlns:xmlx=\"urn:one\"/></\u{6f22}\r\n><!--\u{e9}\u{e000}\u{e000}-->",
+      "refused",
+      "refused")
+  | 8: Set(c, "<!--\u{10ffff}\u{1f600}'\"]]-xmlns:p=\"urn:one\"\u{e9}\ta\u{301} =\">\" xmlns:p=p=\"urn:one\"l:x-y.z_1=\"\u{1f600}&amp; a\" _=']  \u{10000}'/><?xml-stylesheet\r\n\u{fffd}\r\"?\u{1f600}\u{e000}?>",
+      "refused",
+      "refused")
+  | 9: Set(c, "<?xml\rversion=\r\"1.0\"\rencoding=\t'utf-8'?><a\u{301} xml:XML= \"\"/><!--?&\n-\u{10000}-->",
+      "0|(a%cc%81|@{http://www.w3.org/XML/1998/namespace}XML|=|4:20|)|C?&%0a-%f0%90%80%80|4:37",
+      "0|(a%cc%81|@xml:XML|=|)|C?&%0a-%f0%90%80%80")
+  | 10: Set(c, "<?xml-styl<!DOCTYPE a>esheet\t] \u{6f22}?><a\r\n?><a\r\nxmlns:xmlx='urn:one' a\n='><!--\n\u{7f}a<--></a>\r\n",
+      "refused",
+      "refused")
+  | 11: Set(c, "<?xml version=\n\"1.1\" e&amp;coding\r\n=\"Utf-8\"\nstandalone='yes'?><?a?>\r\n<\u{e9}t\u{e9}\nxmlns:xmlx]]='u&#114;n:two' xmlns:q=\n\"http://x.example/&#x0000000003f;a=1&#x00000000026;&#00000000098;=2\">\n\u{e9}&#00000000065533;\u{e9}\"<?b  \n ?><!--\u{2028}-\u{10ffff}  \u{2028}--></\u{e9}t\u{e9}><!--=\u{85}\"-->",
+      "refused",
+      "refused")
+  | 12: Set(c, "<?xml version\r= '1.0'\r\nencoding=\"utf-8\"?><!--\"--><?\u{e9} \u{1f600}=?><xmlx></xmlx>  \n  ",
+      "0|C\"|3:19|P%c3%a9|=%f0%9f%98%80=|3:27|(xmlx|3:35|)",
+      "0|C\"|P%c3%a9|=%f0%9f%98%80=|(xmlx|)")
+  | 13: Set(c, "<!DOCTYPE\ttitle\r\nPUBLIC\r'a\nb%'\n\"http//x/\"><?xml-stylesheet\na?><title ></title\r>",
+      "0|Pxml-stylesheet|=a|5:12|(title|6:4|)",
+      "0|Pxml-stylesheet|=a|(title|)")
+  | 14: Set(c, "<?b  \n \u{d7ff}?><?a '?><XML\nxmln\r\n\"urn:two\"><c  \n xmlns:xmlx=\"http:&#047;/&#x78;.example/?a=1&#x26;b=2\"/></XML><?a\n\u{d7ff}\u{6f22}\u{e000}-?>\r\n",
+      "refused",
+      "refused")
+  | 15: Set(c, "<!--\u{e000}-->\n<a\txmlns:p=\"http://x.&#x065;xample/&#x0000000003f;&#00000000097;=&#x31;&#x00000000026;&#x00000000062;=2\"><!--?<\r--></a><!---->",
+      "0|C%ee%80%80|1:1|(a|2:1|C?<%0a|2:106|)|C|3:8",
+      "0|C%ee%80%80|(a|@xmlns:p|=http://x.example/?a=1&b=2|C?<%0a|)|C")
+  | 16: Set(c, "<!-- \u{7f}\u{d7ff}--><!--\r--><a>]>\u{1f600}>\r&#x5d;&&#x5d;&#93;><![CDATA[\r]\u{fffd} \u{e000}]]><!-- \u{d7ff}<--></a>\r\n",
+      "refused",
+      "refused")
+  | 17: Set(c, "<!--=>--=<--><a><!--\u{d7ff}\u{10ffff}\r\r\n\u{e9}b--><?xml-stylesheet\n]?></a>",
+      "refused",
+      "refused")
+  | 18: Set(c, "<!----><title><\u{e9}t\u{e9}/><\u{e9}t\u{e9}\txmlns:q='u&#x072;n:one'\nxmlns  \n ='' /></title><!--=?-->\n",
+      "0|C|1:1|(title|1:8|(%c3%a9t%c3%a9|1:15|)|(%c3%a9t%c3%a9|1:21|)|)|C=?|3:16",
+      "0|C|(title|(%c3%a9t%c3%a9|)|(%c3%a9t%c3%a9|@xmlns:q|=urn:one|@xmlns|=|)|)|C=?")
+  | 19: Set(c, "<?xml  \n version= &#xD800;\" encoding=\"Utf-8\"\r?><!--'a?\u{fffd}\u{1f600}\u{1f600}--><a\u{301} xml:_='\u{e9}&#128512;\n&#000000000128512;\u{e000} ' a=\"b?\u{85}]b\"  \n xml:XML=\"\u{2028}&#00000000034;\u{7f}\r\n\u{1f600}&lt;\">>\u{6f22} >b\u{e9}&#093;&#93;</a\u{301} >\r",
+      "refused",
+      "refused")
+  | 20: Set(c, "<?xml-styleseet\n->a\n]?><\u{e9}t\u{e9}\tq:&amp;c='\u{2028}'\nxmlns:q='&#x00000000068;ttp:&#47;/x<!DOCTYPE a>.example/?a=1&#x026;b=&#00000000050;'\rXML=\"&#x00000000022;\"/><!--\u{6f22}b\u{10ffff}\u{2028}\u{7f}--><!---->",
+      "refused",
+      "refused")
+  | 21: Set(c, "<?xml\nversion=\r'1.1'?><!--\t\u{6f22}--><c \u{e9}t\u{e9}=\">&quot; \u{10000}]&quot;\"><!--\u{1f600}\u{10000}\u{e9}- --><a><!--\u{10ffff}\u{10ffff}--></a><?\u{e9} a\u{e000}?></c>",
+      "0|C%09%e6%bc%a2|3:8|(c|@%c3%a9t%c3%a9|=>\"%20%f0%90%80%80]\"|3:17|C%f0%9f%98%80%f0%90%80%80%c3%a9-%20|3:43|(a|3:55|C%f4%8f%bf%bf%f4%8f%bf%bf|3:58|)|P%c3%a9|=a%ee%80%80|3:71|)",
+      "0|C%09%e6%bc%a2|(c|@%c3%a9t%c3%a9|=>\"%20%f0%90%80%80]\"|C%f0%9f%98%80%f0%90%80%80%c3%a9-%20|(a|C%f4%8f%bf%bf%f4%8f%bf%bf|)|P%c3%a9|=a%ee%80%80|)")
+  | 22: Set(c, " <\u{e9}t\u{e9}  \n a='\n'\r\n>><![CDATA[>\u{85}]]></\u{e9}t\u{e9}><?&nbsp;xml-stylesheet\r=\u{e9}\n\r?><?xml-stylesheet\r\n'< ?>",
+      "refused",
+      "refused")
+  | 23: Set(c, "\r\n\t<!DOCTYPE 0a PUBLIC\n\"-//W3C//DTD TD X'1.0//EN\" \"http://x/\"> <_\txml:XM;'\t_= \"\u{fffd}\u{2028}\u{85}\u{85}\u{1f600}-\" ><?b \u{7f}\u{10000}]?></_>\r",
+      "refused",
+      "refused")
+  | 24: Set(c, " <!----><c>]]]\u{85}</c><?b \u{2028}'\u{2028}\t?><!--<'-->",
+      "0|C|1:2|(c|1:9|T]]]%c2%85|1:12|)|Pb|=%e2%80%a8'%e2%80%a8%09|1:20|C<'|1:30",
+      "0|C|(c|T]]]%c2%85|)|Pb|=%e2%80%a8'%e2%80%a8%09|C<'")
+  END
+END Get15;
+
+PROCEDURE Get16(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "<?\u{e9}\n\u{10ffff}\u{d7ff}\u{fffd} \u{fffd}?><q:a\u{301}  \n xmlns:q ='urn:on&#101;'  \n xml:\u{e9}t\u{e9}=&#'\rtitle='&#063;\u{2028}='/><?xml-stylesheet  \n =<=?>",
+      "refused",
+      "refused")
+  | 1: Set(c, "<?xml vel version=\"1.0\"  \n standalone= \"yes\"  \n ?><!--?\u{85}]<\nb--><title></title><!--a?-->",
+      "refused",
+      "refused")
+  | 2: Set(c, "<?xml version=\"1.0\"\r\nencoding=\"Utf-8\"?><\u{6f22} ></\u{6f22}>  \n <!--\u{fffd}-->",
+      "0|(%e6%bc%a2|2:19|)|C%ef%bf%bd|3:2",
+      "0|(%e6%bc%a2|)|C%ef%bf%bd")
+  | 3: Set(c, "<?xml-stylesh\n\u{85}]\u{e000}?><!----><p:c xmlns:p  \n =\r\n\"&#104;&#116;tp://x.&#x65;&le/?a=1&#38;b=2\">>>&#x0000000003e;>]]]&gt;&#9;</p:c>",
+      "refused",
+      "refused")
+  | 4: Set(c, "<\r\nml-stylesheet\n>\u{10ffff}\n\u{e9}?>",
+      "refused",
+      "refused")
+  | 5: Set(c, "<?xml version=\"1.0\"?><!--\u{7f}--><xmlx xml:x-y.z_1=\"\" ></xmlx><?xml-stylesheet\t&\u{85}\u{10000}?>",
+      "0|C%7f|1:22|(xmlx|@{http://www.w3.org/XML/1998/namespace}x-y.z_1|=|1:30|)|Pxml-stylesheet|=&%c2%85%f0%90%80%80|1:59",
+      "0|C%7f|(xmlx|@xml:x-y.z_1|=|)|Pxml-stylesheet|=&%c2%85%f0%90%80%80")
+  | 6: Set(c, "<?xml version=\"1.1<a/>  \n encoding= \"Utf-8\"?><p:title\nxmlns:p=\"http://x.example/?a=1&amp;b=2\"  \n b\r='&#00000000013;\n\u{e000}'><?\u{e9} \u{10000}?></p:title><!-- a-->",
+      "refused",
+      "refused")
+  | 7: Set(c, "<?xml\tve--rsion='1.0'\nencoding=\"Utf-8\" ?><?a?><!--a='&\u{7f}\u{e9}--><\u{e9}t\u{e9} xmlns:xmlx=\"u&#x00000000072;n:one\"><!--\"\u{1f600}\u{fffd}--><?xml-stylesheet\tb\r\u{e000}\u{d7ff}\r\n\r?></\u{e9}t\u{e9} ><!--bab-->\r",
+      "refused",
+      "refused")
+  | 8: Set(c, "<?xml\tversion=\"1.0\"\rencoding=\"Utf-8\"?><p:x-y.z_1 title=\"\u{7f}\u{7f} &#00000000034;&#x03C;\"\r\nxmlns:p=\"http:&#00000000047;/x.example/?a=1&#x26;b=2\"\nxml:b=' \u{7f}'\tp:a\u{301}=\"?&#1114111;\"><!--??<\r\n--><!----></p:x-y.z_1>",
+      "0|({http://x.example/?a=1&b=2}x-y.z_1|@title|=%7f%7f%20\"<|@{http://www.w3.org/XML/1998/namespace}b|=%20%7f|@{http://x.example/?a=1&b=2}a%cc%81|=?%f4%8f%bf%bf|2:19|C??<%0a|4:31|C|5:4|)",
+      "0|(p:x-y.z_1|@title|=%7f%7f%20\"<|@xmlns:p|=http://x.example/?a=1&b=2|@xml:b|=%20%7f|@p:a%cc%81|=?%f4%8f%bf%bf|C??<%0a|C|)")
+  | 9: Set(c, "\nb >CDATA[]]><![CDATA[]]><!xmlns:p=\"urn:one\"TA[b\u{1f600}  \u{e9}-]]>\n]</b\n>",
+      "refused",
+      "refused")
+  | 10: Set(c, "<\u{e9}t\u{e9}><y.z_1><!--\r \u{85}--></x-y.z_1></\u{e9}t\u{e9} ><?b ]\n?><!--']\r\nb]-->",
+      "refused",
+      "refused")
+  | 11: Set(c, " <c\rxml:a\u{301}='&#65533;\u{d7ff}\r'\rXML=\"\r\u{e9}?\u{10000}\u{fffd}\t\"></c ><!--\u{6f22}-\tb\u{10000}\"--><!--\u{d7ff}=\u{1f600} ]-->",
+      "0|(c|@{http://www.w3.org/XML/1998/namespace}a%cc%81|=%ef%bf%bd%ed%9f%bf%20|@XML|=%20%c3%a9?%f0%90%80%80%ef%bf%bd%20|1:2|)|C%e6%bc%a2-%09b%f0%90%80%80\"|5:13|C%ed%9f%bf=%f0%9f%98%80%20]|5:26",
+      "0|(c|@xml:a%cc%81|=%ef%bf%bd%ed%9f%bf%20|@XML|=%20%c3%a9?%f0%90%80%80%ef%bf%bd%20|)|C%e6%bc%a2-%09b%f0%90%80%80\"|C%ed%9f%bf=%f0%9f%98%80%20]")
+  | 12: Set(c, "<?b\t>-\u{e9}?><]]>a\t\u{e9}?><xmlx  \n \u{6f22}=''  \n xmlx='\t\u{1f600}\n'\na\u{301}=''/>",
+      "refused",
+      "refused")
+  | 13: Set(c, " <t-->itle  \n xmlns=''/><?xml-stylesheet\r\u{10ffff}']?>\n",
+      "refused",
+      "refused")
+  | 14: Set(c, "<!--a=&\u{e000}-->\t<p:\u{e9}t\u{e9}\txmlns:p='urn:&#0111;ne' />",
+      "0|Ca=&%ee%80%80|1:1|({urn:one}%c3%a9t%c3%a9|1:13|)",
+      "0|Ca=&%ee%80%80|(p:%c3%a9t%c3%a9|@xmlns:p|=urn:one|)")
+  | 15: Set(c, "<?xml\nversion\n= '1.0'?><!--&\u{10000}' --> <\u{6f22}><XML/>]]]=<![CDATA[]\u{1b}\u{10000}]\u{fffd}?]]]>&#x000000000d;&#x0A;<_><\u{6f22} ><_><!--\">\u{7f}>\t\u{10000}-->&#93;>>&#038;&#x03E;&#x5d;]]</_></\u{6f22}>]]a<!--\u{fffd}\u{7f}b\u{d7ff}' -->\r\n</_  \n ></\u{6f22}\t>",
+      "refused",
+      "refused")
+  | 16: Set(c, "<?xml\nve<?xml version=\"1.0\"?>sion  \n ='1.0'\r\nencoding='Utf-8'?><!----> \n <_ x-y.z_1='\u{e9}\u{2028}'\nxml:a\t=\t\"\u{10000}]&#x0000000009;\" a='\"&#x00000000027;\u{6f22}]\u{e000}'>b\u{85}]]&#x26;]]]]<![CDATA[\u{2028}\u{10ffff}a\u{d7ff}\u{e9}]]></_>\r",
+      "refused",
+      "refused")
+  | 17: Set(c, "<?xml\r\nversion= '1.9'\nencoding=\"Utf-8\" ?><!--\u{7f}\t\t-->  \n <XML xml:x-y.z_1=''\n><?b\r-\u{e9}-]?></XML\r><!--]\u{10ffff}\u{e9}\u{e000} a-->",
+      "0|C%7f%09%09|3:20|(XML|@{http://www.w3.org/XML/1998/namespace}x-y.z_1|=|4:2|Pb|=-%c3%a9-]|5:2|)|C]%f4%8f%bf%bf%c3%a9%ee%80%80%20a|7:2",
+      "0|C%7f%09%09|(XML|@xml:x-y.z_1|=|Pb|=-%c3%a9-]|)|C]%f4%8f%bf%bf%c3%a9%ee%80%80%20a")
+  | 18: Set(c, "<?xml vexml verersion='1.0'\rg=\"utf-8\"?> <\u{e9}t\u{e9}></\u{e9}t\u{e9}><?\u{e9} \u{6f22}\u{e9}?>",
+      "refused",
+      "refused")
+  | 19: Set(c, "<?xml\tversio<?xml version=\"1.0\"?>n=\"1.0\"\nencoding =\"utf-8\"\tstandalone= 'yes'\r?><!--\u{10000}\u{10000}]>>\u{0}--><!--?\u{7f}a\"--><!DOCTYPE b\r\n:UBLIC \"-//W3C//DTD X'1.0//EN\"\r\"http://x/\"><?xml-stylesheet?><!--\n\u{85}--><\u{6f22}\rc=  \n '\u{1f600}&#x0000000003E;\u{85}'\ntitle='b]b\u{85}'\t/>",
+      "refused",
+      "refused")
+  | 20: Set(c, " \n<c\rxml:XML\n=\"]&#34;a\u{7f}&#1114111;\u{d7ff}\"\ta\u{301}= ''><!--\"&\r\"--></c><?a\r?>",
+      "0|(c|@{http://www.w3.org/XML/1998/namespace}XML|=]\"a%7f%f4%8f%bf%bf%ed%9f%bf|@a%cc%81|=|2:1|C\"&%0a\"|4:31|)|Pa|=|5:9",
+      "0|(c|@xml:XML|=]\"a%7f%f4%8f%bf%bf%ed%9f%bf|@a%cc%81|=|C\"&%0a\"|)|Pa|=")
+  | 21: Set(c, "<!DOCT?E a>\u{e9}t\u{e9}/>",
+      "refused",
+      "refused")
+  | 22: Set(c, " <xmlx:b\n&#xD800;xmlns:xmlx =\"urn:one\"><!--\t<-a--><xmlx:\u{6f22}/></xmlx:b>",
+      "refused",
+      "refused")
+  | 23: Set(c, "  \n <title\r\nc\r='\u{10ffff}\u{10ffff}&#x26;'\r><?a\r\u{7f} \u{e000}\t??></title><!--\u{fffd}?-->",
+      "0|(title|@c|=%f4%8f%bf%bf%f4%8f%bf%bf&|2:2|Pa|=%7f%20%ee%80%80%09?|5:2|)|C%ef%bf%bd?|6:16",
+      "0|(title|@c|=%f4%8f%bf%bf%f4%8f%bf%bf&|Pa|=%7f%20%ee%80%80%09?|)|C%ef%bf%bd?")
+  | 24: Set(c, "<\u{e9}t\u{e9}  \n /><!\u{e9}---->\r",
+      "refused",
+      "refused")
+  END
+END Get16;
+
+PROCEDURE Get17(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i OF
+    0: Set(c, "\r <\u{e9}t\u{e9}><<?\u{e9}/\u{e9}t\u{e9}><?\u{e9}\r\n\u{7f}b\u{7f}\n\u{fffd}?>",
+      "refused",
+      "refused")
+  | 1: Set(c, "<p:XML xmlns:q=\"urn&#x03a;one\" xmlns:p=  \n \"ht&#000000000116;p://x.example/?a=1&#38;b=2\">&#x05D;&#x05d;\"]]&#x3e;</p:XML> ",
+      "0|({http://x.example/?a=1&b=2}XML|1:1|T]]\"]]>|2:48|)",
+      "0|(p:XML|@xmlns:q|=urn:one|@xmlns:p|=http://x.example/?a=1&b=2|T]]\"]]>|)")
+  | 2: Set(c, "<?xml\r\nversion=\"1.9\"\r\nstandalon&#x1F600;e=\"yes\"?><c\r>&amp;x-y.z_1 xml:\u{6f22} =\"&#60;\n]\"  \n c=\"\">\u{b7}<p:c\txmlns:p\r='ur&#110;:one'>>>]<p:title\r\n><?xml-stylesheet\t\u{10ffff}]?\u{d7ff}?></p:title>]]]] \u{fffd}\r\n>&#62;<!--'\u{7f}&\r\"<--></p:c\r\n></x-y.z_1\n><a\u{301}><!----></a\u{301}></c>",
+      "refused",
+      "refused")
+  | 3: Set(c, "<?b\t]\u{e9}a-\u{7f}\u{10ffff}?><!--?\n-\u{7f}--><!DOCT<p:a/>YPE\rxmlx>\t<b\txml:\u{e9}t\u{e9}=\"]a''\u{6f22}'\"/><!---->",
+      "refused",
+      "refused")
+  | 4: Set(c, "\r\r<q:b\rxmlns:q= \"u&#x72;n:t&#119;o\" c= \"\u{fffd}'\r&#00000000010;\"\rxmlx=\n\"\"  \n XML=\r'&#xE000;\"&#x1F600;\u{d7ff}\u{7f}'\nxml:a='&#00000000013;\n&#127;\u{e9}]]'/>",
+      "0|({urn:two}b|@c|=%ef%bf%bd'%20%0a|@xmlx|=|@XML|=%ee%80%80\"%f0%9f%98%80%ed%9f%bf%7f|@{http://www.w3.org/XML/1998/namespace}a|=%0d%20%7f%c3%a9]]|3:1|)",
+      "0|(q:b|@xmlns:q|=urn:two|@c|=%ef%bf%bd'%20%0a|@xmlx|=|@XML|=%ee%80%80\"%f0%9f%98%80%ed%9f%bf%7f|@xml:a|=%0d%20%7f%c3%a9]]|)")
+  | 5: Set(c, "<?b\r\n?\u{10ffff}?]]><!-&lt;-=]\u{2028}--><a\u{301}  \n xml:c  \n ='\r\n \t'>]</a\u{301}>\t",
+      "refused",
+      "refused")
+  | 6: Set(c, "<?xml version='1.0'\nstandalone= \"no\"?><a\u{301} \u{e9}t\u{e9} =\"\u{e9}\"><_ xml:x-y.z_1= ''\n><!--a\u{fffd}=--><a  \n XML=\"-\u{10000}&#34;\"\r><![CDATA[]]>]]&#x0000000003E;]&#x000000000fffd;]]&#93; ]]&#00000000093;&#9<!DOCTYPE a [ ]>;&#x0000000005d;>]]]&#x03c;</a></_\n></a\u{301} > <!--\u{10000}\r\n\u{10000} -->",
+      "refused",
+      "refused")
+  | 7: Set(c, "<a\u{301}  \n xml:title=\"\"/><!---->  \n ",
+      "0|(a%cc%81|@{http://www.w3.org/XML/1998/namespace}title|=|1:1|)|C|2:16",
+      "0|(a%cc%81|@xml:title|=|)|C")
+  | 8: Set(c, "<?xm\u{85}on='1.0'?><!--\u{fffd}\r\n--><_/>",
+      "refused",
+      "refused")
+  | 9: Set(c, " ylesheet\r\n\u{e9}\u{e9}a? ?><b/>",
+      "refused",
+      "refused")
+  | 10: Set(c, "<b /><!--=\u{1f600}-\r\n-->",
+      "0|(b|1:1|)|C=%f0%9f%98%80-%0a|1:6",
+      "0|(b|)|C=%f0%9f%98%80-%0a")
+  | 11: Set(c, "<?xml  \n version='1.0'?><x-y.z_1 c= />",
+      "refused",
+      "refused")
+  | 12: Set(c, "<?xml-stylesheet?><c /><!--\u{d7ff}0-->",
+      "0|Pxml-stylesheet|=|1:1|(c|1:19|)|C%ed%9f%bf0|1:24",
+      "0|Pxml-stylesheet|=|(c|)|C%ed%9f%bf0")
+  | 13: Set(c, "<?xml\nversion='1.1'?><XML><?a\n\u{85}>'b?><_ xml:_= \"'\u{6f22}-\ra\" xml:title\t=\"?&#x00000000026;\u{7f}\u{85}\" ><xmlx:a\u{301}  \n xmlns:xmlx=\"u&#114;n:on&#0101;\"\n/><!--?-->a]></_\r></XML  \n ><!---->",
+      "0|(XML|2:16|Pa|=%c2%85>'b|2:21|(_|@{http://www.w3.org/XML/1998/namespace}_|='%e6%bc%a2-%20a|@{http://www.w3.org/XML/1998/namespace}title|=?&%7f%c2%85|3:7|({urn:one}a%cc%81|4:37|)|C?|6:3|Ta]>|6:11|)|)|C|8:3",
+      "0|(XML|Pa|=%c2%85>'b|(_|@xml:_|='%e6%bc%a2-%20a|@xml:title|=?&%7f%c2%85|(xmlx:a%cc%81|@xmlns:xmlx|=urn:one|)|C?|Ta]>|)|)|C")
+  | 14: Set(c, "\t<!--]\u{10000}&-\r\n--><XML>]]]]]<a\u{301}\txml:x-y.z_1= '\r' xml:a\n='&#128512;\u{10ffff} \r\n'></a\u{301}><\u{6f22}/></XML>",
+      "0|C]%f0%90%80%80&-%0a|1:2|(XML|2:4|T]]]]]|2:9|(a%cc%81|@{http://www.w3.org/XML/1998/namespace}x-y.z_1|=%20|@{http://www.w3.org/XML/1998/namespace}a|=%f0%9f%98%80%f4%8f%bf%bf%20%20|2:14|)|(%e6%bc%a2|5:8|)|)",
+      "0|C]%f0%90%80%80&-%0a|(XML|T]]]]]|(a%cc%81|@xml:x-y.z_1|=%20|@xml:a|=%f0%9f%98%80%f4%8f%bf%bf%20%20|)|(%e6%bc%a2|)|)")
+  | 15: Set(c, " <XML><!-&n?>sp;-??a--></XML>",
+      "refused",
+      "refused")
+  | 16: Set(c, "<?xml-stylesheet\t-\r\u{2028}?><\u{6f22}\r\n/>  \n ",
+      "0|Pxml-stylesheet|=-%0a%e2%80%a8|1:1|(%e6%bc%a2|2:4|)",
+      "0|Pxml-stylesheet|=-%0a%e2%80%a8|(%e6%bc%a2|)")
+  | 17: Set(c, "<\u{6f22}\n\u{e9}=\u{e9}='\r\n>\t\u{2028}a'/><?a\n\u{10000}\u{2028}?><?b\t\u{2028}\u{1f600}'\u{1f600}?>",
+      "refused",
+      "refused")
+  | 18: Set(c, "<?xml\nversion='1.9' encoding=\"Utf-8\"?><xmlx><\u{6f22}\n><?xml-<stylesheet  \n ?\"]\u{2028}\r?></\u{6f22}\r\n><?xml-stylesheet\n\u{1f600}b\u{10ffff}\u{10000}\u{6f22}?></xmlx><!---->",
+      "refused",
+      "refused")
+  | 19: Set(c, "<!----><_><title></title><!----></_>",
+      "0|C|1:1|(_|1:8|(title|1:11|)|C|1:26|)",
+      "0|C|(_|(title|)|C|)")
+  | 20: Set(c, "<?b\r]\u{10ffff} ?>\n<title\rxmlx=\"\u{10ffff}\u{e9}\u{7f}\r\u{e000}\"\txml:c='\u{d7ff}?\u{10000}\"\u{2028}-'\t_=\n'\n\u{d7ff}'><c>><![CDATA[ab\n\r\n]]>\u{fffd}\r&#x3C;<!--'=\u{fffd}>\u{e000}--><!->\u{e000}--><!--\u{85}\"--><x-y.z_1  \n c='\n'/></c><_/></title>",
+      "refused",
+      "refused")
+  | 21: Set(c, "<?b\r\n\u{10000}??><xmlx:xmlx\nxmlns:x\u{7f}lx=\"http&#x0000000003a;/&#x0000000002f;&#x78;.example/?a=1&amp;b=2\"\txmlns:q='ur&#110;:one'></xmlx:xmlx  \n ><?xml-stylesheet\na<\r]?><!--a]>-->",
+      "refused",
+      "refused")
+  | 22: Set(c, "<?xml-stylesheet =\u{e9}]\"\u{fffd}?><a\u{301}\n><![CDATA[\u{1f600}\u{e9}\u{1f600}]]>]]a</a\u{301}\r><?xml-stylesheet\r>a?>",
+      "0|Pxml-stylesheet|==%c3%a9]\"%ef%bf%bd|1:1|(a%cc%81|1:25|T%f0%9f%98%80%c3%a9%f0%9f%98%80]]a|2:11|)|Pxml-stylesheet|=>a|3:2",
+      "0|Pxml-stylesheet|==%c3%a9]\"%ef%bf%bd|(a%cc%81|T%f0%9f%98%80%c3%a9%f0%9f%98%80]]a|)|Pxml-stylesheet|=>a")
+  | 23: Set(c, "\n\t<p:a\u{301}\rxmlx=\n\"a\u{d7ff} \"\rxmlns:p='http://x.&#x65;xample&&amp;1&amp;&#x062;=2'\t_='b\u{e9} \u{6f22}&#00000000060;' p:XML='\u{2028}'><!----></p:a\u{301}><?xml-stylesheet \u{fffd}> ?><!--b\r\n\u{10000}\"\u{10000}]-->",
+      "refused",
+      "refused")
+  | 24: Set(c, "<XML _ =\"\"  \n a\u{301}=\"b]\u{85}\"\nb =\"\u{2028}\nxml:a\u{301}=\n'&#9;\u{fffd}&#98;'>]<ti]<title\n\u{6f22}='b=\u{1f600}'/></XML>\r\n<!---]b\u{e000} =-->",
+      "refused",
+      "refused")
+  END
+END Get17;
+
+PROCEDURE Get*(i: INTEGER; VAR c: Case);
+BEGIN
+  CASE i DIV 25 OF
+    0: Get0(i MOD 25, c)
+  | 1: Get1(i MOD 25, c)
+  | 2: Get2(i MOD 25, c)
+  | 3: Get3(i MOD 25, c)
+  | 4: Get4(i MOD 25, c)
+  | 5: Get5(i MOD 25, c)
+  | 6: Get6(i MOD 25, c)
+  | 7: Get7(i MOD 25, c)
+  | 8: Get8(i MOD 25, c)
+  | 9: Get9(i MOD 25, c)
+  | 10: Get10(i MOD 25, c)
+  | 11: Get11(i MOD 25, c)
+  | 12: Get12(i MOD 25, c)
+  | 13: Get13(i MOD 25, c)
+  | 14: Get14(i MOD 25, c)
+  | 15: Get15(i MOD 25, c)
+  | 16: Get16(i MOD 25, c)
+  | 17: Get17(i MOD 25, c)
+  END
+END Get;
+
+PROCEDURE SetEdge(VAR e: Edge; code: INTEGER; starts, inside, allowed: BOOLEAN);
+BEGIN e.code := code; e.starts := starts; e.inside := inside; e.allowed := allowed
+END SetEdge;
+
+PROCEDURE GetEdge*(i: INTEGER; VAR e: Edge);
+BEGIN
+  CASE i OF
+    0: SetEdge(e, 1, FALSE, FALSE, FALSE)
+  | 1: SetEdge(e, 8, FALSE, FALSE, FALSE)
+  | 2: SetEdge(e, 9, FALSE, FALSE, TRUE)
+  | 3: SetEdge(e, 10, FALSE, FALSE, TRUE)
+  | 4: SetEdge(e, 11, FALSE, FALSE, FALSE)
+  | 5: SetEdge(e, 12, FALSE, FALSE, FALSE)
+  | 6: SetEdge(e, 13, FALSE, FALSE, TRUE)
+  | 7: SetEdge(e, 14, FALSE, FALSE, FALSE)
+  | 8: SetEdge(e, 31, FALSE, FALSE, FALSE)
+  | 9: SetEdge(e, 32, FALSE, FALSE, TRUE)
+  | 10: SetEdge(e, 33, FALSE, FALSE, TRUE)
+  | 11: SetEdge(e, 44, FALSE, FALSE, TRUE)
+  | 12: SetEdge(e, 45, FALSE, TRUE, TRUE)
+  | 13: SetEdge(e, 46, FALSE, TRUE, TRUE)
+  | 14: SetEdge(e, 47, FALSE, FALSE, TRUE)
+  | 15: SetEdge(e, 48, FALSE, TRUE, TRUE)
+  | 16: SetEdge(e, 49, FALSE, TRUE, TRUE)
+  | 17: SetEdge(e, 56, FALSE, TRUE, TRUE)
+  | 18: SetEdge(e, 57, FALSE, TRUE, TRUE)
+  | 19: SetEdge(e, 58, TRUE, TRUE, TRUE)
+  | 20: SetEdge(e, 59, FALSE, FALSE, TRUE)
+  | 21: SetEdge(e, 64, FALSE, FALSE, TRUE)
+  | 22: SetEdge(e, 65, TRUE, TRUE, TRUE)
+  | 23: SetEdge(e, 66, TRUE, TRUE, TRUE)
+  | 24: SetEdge(e, 89, TRUE, TRUE, TRUE)
+  | 25: SetEdge(e, 90, TRUE, TRUE, TRUE)
+  | 26: SetEdge(e, 91, FALSE, FALSE, TRUE)
+  | 27: SetEdge(e, 92, FALSE, FALSE, TRUE)
+  | 28: SetEdge(e, 94, FALSE, FALSE, TRUE)
+  | 29: SetEdge(e, 95, TRUE, TRUE, TRUE)
+  | 30: SetEdge(e, 96, FALSE, FALSE, TRUE)
+  | 31: SetEdge(e, 97, TRUE, TRUE, TRUE)
+  | 32: SetEdge(e, 98, TRUE, TRUE, TRUE)
+  | 33: SetEdge(e, 121, TRUE, TRUE, TRUE)
+  | 34: SetEdge(e, 122, TRUE, TRUE, TRUE)
+  | 35: SetEdge(e, 123, FALSE, FALSE, TRUE)
+  | 36: SetEdge(e, 126, FALSE, FALSE, TRUE)
+  | 37: SetEdge(e, 127, FALSE, FALSE, TRUE)
+  | 38: SetEdge(e, 128, FALSE, FALSE, TRUE)
+  | 39: SetEdge(e, 129, FALSE, FALSE, TRUE)
+  | 40: SetEdge(e, 182, FALSE, FALSE, TRUE)
+  | 41: SetEdge(e, 183, FALSE, TRUE, TRUE)
+  | 42: SetEdge(e, 184, FALSE, FALSE, TRUE)
+  | 43: SetEdge(e, 191, FALSE, FALSE, TRUE)
+  | 44: SetEdge(e, 192, TRUE, TRUE, TRUE)
+  | 45: SetEdge(e, 193, TRUE, TRUE, TRUE)
+  | 46: SetEdge(e, 213, TRUE, TRUE, TRUE)
+  | 47: SetEdge(e, 214, TRUE, TRUE, TRUE)
+  | 48: SetEdge(e, 215, FALSE, FALSE, TRUE)
+  | 49: SetEdge(e, 216, TRUE, TRUE, TRUE)
+  | 50: SetEdge(e, 217, TRUE, TRUE, TRUE)
+  | 51: SetEdge(e, 245, TRUE, TRUE, TRUE)
+  | 52: SetEdge(e, 246, TRUE, TRUE, TRUE)
+  | 53: SetEdge(e, 247, FALSE, FALSE, TRUE)
+  | 54: SetEdge(e, 248, TRUE, TRUE, TRUE)
+  | 55: SetEdge(e, 249, TRUE, TRUE, TRUE)
+  | 56: SetEdge(e, 766, TRUE, TRUE, TRUE)
+  | 57: SetEdge(e, 767, TRUE, TRUE, TRUE)
+  | 58: SetEdge(e, 768, FALSE, TRUE, TRUE)
+  | 59: SetEdge(e, 769, FALSE, TRUE, TRUE)
+  | 60: SetEdge(e, 878, FALSE, TRUE, TRUE)
+  | 61: SetEdge(e, 879, FALSE, TRUE, TRUE)
+  | 62: SetEdge(e, 880, TRUE, TRUE, TRUE)
+  | 63: SetEdge(e, 881, TRUE, TRUE, TRUE)
+  | 64: SetEdge(e, 892, TRUE, TRUE, TRUE)
+  | 65: SetEdge(e, 893, TRUE, TRUE, TRUE)
+  | 66: SetEdge(e, 894, FALSE, FALSE, TRUE)
+  | 67: SetEdge(e, 895, TRUE, TRUE, TRUE)
+  | 68: SetEdge(e, 896, TRUE, TRUE, TRUE)
+  | 69: SetEdge(e, 8190, TRUE, TRUE, TRUE)
+  | 70: SetEdge(e, 8191, TRUE, TRUE, TRUE)
+  | 71: SetEdge(e, 8192, FALSE, FALSE, TRUE)
+  | 72: SetEdge(e, 8193, FALSE, FALSE, TRUE)
+  | 73: SetEdge(e, 8203, FALSE, FALSE, TRUE)
+  | 74: SetEdge(e, 8204, TRUE, TRUE, TRUE)
+  | 75: SetEdge(e, 8205, TRUE, TRUE, TRUE)
+  | 76: SetEdge(e, 8206, FALSE, FALSE, TRUE)
+  | 77: SetEdge(e, 8254, FALSE, FALSE, TRUE)
+  | 78: SetEdge(e, 8255, FALSE, TRUE, TRUE)
+  | 79: SetEdge(e, 8256, FALSE, TRUE, TRUE)
+  | 80: SetEdge(e, 8257, FALSE, FALSE, TRUE)
+  | 81: SetEdge(e, 8303, FALSE, FALSE, TRUE)
+  | 82: SetEdge(e, 8304, TRUE, TRUE, TRUE)
+  | 83: SetEdge(e, 8305, TRUE, TRUE, TRUE)
+  | 84: SetEdge(e, 8590, TRUE, TRUE, TRUE)
+  | 85: SetEdge(e, 8591, TRUE, TRUE, TRUE)
+  | 86: SetEdge(e, 8592, FALSE, FALSE, TRUE)
+  | 87: SetEdge(e, 8593, FALSE, FALSE, TRUE)
+  | 88: SetEdge(e, 11263, FALSE, FALSE, TRUE)
+  | 89: SetEdge(e, 11264, TRUE, TRUE, TRUE)
+  | 90: SetEdge(e, 11265, TRUE, TRUE, TRUE)
+  | 91: SetEdge(e, 12270, TRUE, TRUE, TRUE)
+  | 92: SetEdge(e, 12271, TRUE, TRUE, TRUE)
+  | 93: SetEdge(e, 12272, FALSE, FALSE, TRUE)
+  | 94: SetEdge(e, 12288, FALSE, FALSE, TRUE)
+  | 95: SetEdge(e, 12289, TRUE, TRUE, TRUE)
+  | 96: SetEdge(e, 12290, TRUE, TRUE, TRUE)
+  | 97: SetEdge(e, 55294, TRUE, TRUE, TRUE)
+  | 98: SetEdge(e, 55295, TRUE, TRUE, TRUE)
+  | 99: SetEdge(e, 57344, FALSE, FALSE, TRUE)
+  | 100: SetEdge(e, 57345, FALSE, FALSE, TRUE)
+  | 101: SetEdge(e, 63742, FALSE, FALSE, TRUE)
+  | 102: SetEdge(e, 63743, FALSE, FALSE, TRUE)
+  | 103: SetEdge(e, 63744, TRUE, TRUE, TRUE)
+  | 104: SetEdge(e, 63745, TRUE, TRUE, TRUE)
+  | 105: SetEdge(e, 64974, TRUE, TRUE, TRUE)
+  | 106: SetEdge(e, 64975, TRUE, TRUE, TRUE)
+  | 107: SetEdge(e, 64976, FALSE, FALSE, TRUE)
+  | 108: SetEdge(e, 65007, FALSE, FALSE, TRUE)
+  | 109: SetEdge(e, 65008, TRUE, TRUE, TRUE)
+  | 110: SetEdge(e, 65009, TRUE, TRUE, TRUE)
+  | 111: SetEdge(e, 65532, TRUE, TRUE, TRUE)
+  | 112: SetEdge(e, 65533, TRUE, TRUE, TRUE)
+  | 113: SetEdge(e, 65534, FALSE, FALSE, FALSE)
+  | 114: SetEdge(e, 65535, FALSE, FALSE, FALSE)
+  | 115: SetEdge(e, 65536, TRUE, TRUE, TRUE)
+  | 116: SetEdge(e, 65537, TRUE, TRUE, TRUE)
+  | 117: SetEdge(e, 983038, TRUE, TRUE, TRUE)
+  | 118: SetEdge(e, 983039, TRUE, TRUE, TRUE)
+  | 119: SetEdge(e, 983040, FALSE, FALSE, TRUE)
+  | 120: SetEdge(e, 983041, FALSE, FALSE, TRUE)
+  | 121: SetEdge(e, 1114110, FALSE, FALSE, TRUE)
+  | 122: SetEdge(e, 1114111, FALSE, FALSE, TRUE)
+  END
+END GetEdge;
+END Cases.

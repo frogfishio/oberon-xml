@@ -1,0 +1,323 @@
+MODULE Main;
+(* Compares @oberon/xml with stored answers of expat and xmllint (Cases), and on documents
+   made from a seed (Maker) with a second reader and a model of the builder, written from
+   the specification (Reference). That one has to give the stored answers too.
+   With a seed and a count as arguments it makes that many instead: main 7 10000 *)
+IMPORT XML, R := XML.Reader, Cases, Maker, Reference, Console := IO.Console, Process, Bytes, Managed := Bytes.Managed, Text;
+
+TYPE Sink = RECORD done: BYTES; block: ARRAY 4096 OF BYTE; used: INTEGER END;
+
+VAR refused: INTEGER;
+
+PROCEDURE Take(VAR value: BYTES): BYTES;
+VAR result, empty: BYTES;
+BEGIN result := value; value := empty
+RETURN result
+END Take;
+
+PROCEDURE Put(VAR s: Sink; b: INTEGER);
+BEGIN
+  IF s.used = LEN(s.block) THEN s.done := Take(s.done) + BYTES(s.block); s.used := 0 END;
+  s.block[s.used] := b; INC(s.used)
+END Put;
+
+PROCEDURE All(VAR s: Sink): BYTES;
+VAR tail: BYTES;
+BEGIN ASSERT(Managed.Freeze(s.block, s.used, tail) = Managed.Ok); s.used := 0
+RETURN Take(s.done) + tail
+END All;
+
+PROCEDURE Append(VAR s: Sink; data: BYTES);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(data) - 1 DO Put(s, data[i]) END
+END Append;
+
+(* Printable ASCII as it is, other bytes in hexadecimal. *)
+PROCEDURE Show(VAR s: Sink; b: INTEGER);
+
+  PROCEDURE Hex(d: INTEGER);
+  BEGIN IF d < 10 THEN Put(s, 48 + d) ELSE Put(s, 87 + d) END
+  END Hex;
+
+BEGIN
+  IF (b > 32) & (b < 127) & (b # ORD("%")) & (b # ORD("|")) THEN Put(s, b) ELSE Put(s, ORD("%")); Hex(b DIV 16); Hex(b MOD 16) END
+END Show;
+
+PROCEDURE Write(VAR s: Sink; text: STRING);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(text) - 1 DO Put(s, ORD(text[i])) END
+END Write;
+
+PROCEDURE ShowText(VAR s: Sink; text: STRING);
+VAR data: BYTES; i: INTEGER;
+BEGIN data := Text.Encode(text); FOR i := 0 TO LEN(data) - 1 DO Show(s, data[i]) END
+END ShowText;
+
+PROCEDURE ShowPlace(VAR s: Sink; line, column: INTEGER);
+BEGIN Write(s, "|" + Text.FromInt(line) + ":" + Text.FromInt(column))
+END ShowPlace;
+
+PROCEDURE ShowName(VAR s: Sink; space, local: STRING);
+BEGIN IF space # "" THEN Write(s, "{"); ShowText(s, space); Write(s, "}") END; ShowText(s, local)
+END ShowName;
+
+PROCEDURE Decoded(data: BYTES): STRING;
+VAR s: STRING; bad: INTEGER;
+BEGIN ASSERT(Text.Decode(data, s, bad) = 0)
+RETURN s
+END Decoded;
+
+(* What was read without the places. *)
+PROCEDURE Bare(read: STRING): STRING;
+VAR s, rest, part, tail: STRING;
+BEGIN
+  rest := read + "|";
+  WHILE Text.Cut(rest, "|", part, tail) DO IF ~Text.Contains(part, ":") OR (part[0] < "0") OR (part[0] > "9") THEN s := s + (part + "|") END; rest := tail END
+RETURN s
+END Bare;
+
+(* ---- Whole documents ---- *)
+
+PROCEDURE DumpPart(VAR s: Sink; part: XML.Node);
+VAR a: XML.Attribute; inner: XML.Node; i, k: INTEGER;
+BEGIN
+  CASE XML.Kind(part) OF
+    XML.ElementNode:
+      Write(s, "|("); ShowName(s, XML.Namespace(part), XML.LocalName(part)); k := 0;
+      WHILE XML.NextAttribute(part, k, a) DO
+        IF a.namespace # XML.XMLNSNamespace THEN
+          Write(s, "|@"); ShowName(s, a.namespace, a.localName); Write(s, "|="); ShowText(s, a.value)
+        END
+      END;
+      ShowPlace(s, XML.Line(part), XML.Column(part)); i := 0;
+      WHILE XML.Next(part, i, inner) DO DumpPart(s, inner) END; Write(s, "|)")
+  | XML.TextNode: Write(s, "|T"); ShowText(s, XML.Text(part)); ShowPlace(s, XML.Line(part), XML.Column(part))
+  | XML.CommentNode: Write(s, "|C"); ShowText(s, XML.Text(part)); ShowPlace(s, XML.Line(part), XML.Column(part))
+  | XML.InstructionNode:
+      Write(s, "|P"); ShowText(s, XML.Name(part)); Write(s, "|="); ShowText(s, XML.Text(part));
+      ShowPlace(s, XML.Line(part), XML.Column(part))
+  END
+END DumpPart;
+
+PROCEDURE Dump(VAR s: Sink; v: XML.Node);
+VAR part: XML.Node; i: INTEGER;
+BEGIN i := 0; WHILE XML.Next(v, i, part) DO DumpPart(s, part) END
+END Dump;
+
+PROCEDURE Rebuild(VAR b: XML.Builder; v: XML.Node);
+VAR part: XML.Node; a: XML.Attribute; i, k: INTEGER;
+BEGIN
+  i := 0;
+  WHILE XML.Next(v, i, part) DO
+    CASE XML.Kind(part) OF
+      XML.ElementNode:
+        XML.Begin(b, XML.Name(part)); k := 0;
+        WHILE XML.NextAttribute(part, k, a) DO XML.PutAttribute(b, a.name, a.value) END;
+        Rebuild(b, part); XML.End(b)
+    | XML.TextNode: XML.AddText(b, XML.Text(part))
+    | XML.CommentNode: XML.AddComment(b, XML.Text(part))
+    | XML.InstructionNode: XML.AddInstruction(b, XML.Name(part), XML.Text(part))
+    END
+  END
+END Rebuild;
+
+(* What is in the document v, without places. *)
+PROCEDURE Content(v: XML.Node): STRING;
+VAR s: Sink;
+BEGIN Dump(s, v)
+RETURN Bare(Decoded(All(s)))
+END Content;
+
+PROCEDURE Again(text: STRING): STRING;
+VAR doc: XML.Node; err: XML.Error;
+BEGIN ASSERT(XML.Parse(text, doc, err) = XML.Ok)
+RETURN Content(doc)
+END Again;
+
+(* Format and AddNode give what was read, for the whole and for each element: names with their namespaces, and all the rest. *)
+PROCEDURE Written(doc: XML.Node);
+VAR b: XML.Builder; err: XML.Error; text, want: STRING; item, part, other: XML.Node; s: Sink; i, k: INTEGER;
+BEGIN
+  want := Content(doc); ASSERT(Again(XML.Format(doc)) = want);
+  XML.AddNode(b, doc); ASSERT(XML.Finish(b, text, err) = XML.Ok); ASSERT(Again(text) = want);
+  i := 0; k := 0;
+  WHILE (k < 6) & XML.NextInside(doc, "*", i, item) DO
+    INC(k); DumpPart(s, item); want := Bare(Decoded(All(s)));
+    ASSERT(Again(XML.Format(item)) = want);
+    (* Another default namespace and other prefixes around it change nothing in it. *)
+    XML.Begin(b, "w"); XML.PutAttribute(b, "xmlns", "urn:w"); XML.PutAttribute(b, "xmlns:p", "urn:other"); XML.AddNode(b, item); XML.End(b);
+    ASSERT(XML.Finish(b, text, err) = XML.Ok); ASSERT((XML.Parse(text, other, err) = XML.Ok) & (XML.Find(other, "*", part) = XML.Ok)); ASSERT(Content(part) = want)
+  END
+END Written;
+
+(* status|line:column of the error, or what was read *)
+PROCEDURE Whole(data: BYTES; VAR read, again: BYTES);
+VAR s: Sink; doc: XML.Node; err: XML.Error; b: XML.Builder; text: STRING; limits: XML.Limits; status: INTEGER;
+BEGIN
+  XML.Defaults(limits);
+  status := XML.ParseBytesWithin(data, limits, doc, err); Write(s, Text.FromInt(status));
+  IF status = XML.Ok THEN
+    Dump(s, doc); Rebuild(b, doc); ASSERT(XML.Finish(b, text, err) = XML.Ok); again := Text.Encode(text); Written(doc)
+  ELSE ShowPlace(s, err.line, err.column); ASSERT(LEN(XML.Explain(err)) > 20) END;
+  read := All(s)
+END Whole;
+
+(* ---- Events ---- *)
+
+PROCEDURE Event(VAR s: Sink; e: R.Event; VAR inside: BOOLEAN);
+VAR i: INTEGER;
+BEGIN
+  IF ~inside THEN
+    CASE e.kind OF
+      R.StartElement: Write(s, "|(") | R.Attribute: Write(s, "|@") | R.Value: Write(s, "|=")
+    | R.Text: Write(s, "|T") | R.EndElement: Write(s, "|)") | R.Comment: Write(s, "|C") | R.Instruction: Write(s, "|P")
+    | R.StartContent, R.DoctypeName:
+    END
+  END;
+  IF (e.kind # R.EndElement) & (e.kind # R.DoctypeName) THEN FOR i := 0 TO e.count - 1 DO Show(s, e.data[i]) END END;
+  inside := ~e.last
+END Event;
+
+PROCEDURE Pieces(data: BYTES; size: INTEGER): BYTES;
+VAR s, head: Sink; r: R.Reader; e: R.Event; limits: R.Limits; found: R.Error;
+    chunk: ARRAY 100 OF BYTE; from, input: Bytes.Range; status: INTEGER; inside: BOOLEAN;
+BEGIN
+  R.Defaults(limits); ASSERT(R.Reset(r, limits) = R.Ok);
+  status := R.NeedInput; inside := FALSE;
+  WHILE (status = R.NeedInput) & (from.start < LEN(data)) DO
+    from.count := LEN(data) - from.start; IF from.count > size THEN from.count := size END;
+    ASSERT(Managed.CopyFrom(data, from, chunk, 0)); INC(from.start, from.count);
+    input.start := 0; input.count := from.count;
+    REPEAT
+      status := R.Next(r, chunk, input, e); IF status = R.Ok THEN Event(s, e, inside) END
+    UNTIL status # R.Ok
+  END;
+  IF status = R.NeedInput THEN status := R.Finish(r) END;
+  Write(head, Text.FromInt(status));
+  IF status = R.Ok THEN Append(head, All(s)) ELSE R.GetError(r, found); ShowPlace(head, found.line, found.column) END
+RETURN All(head)
+END Pieces;
+
+(* ---- Made from a seed ---- *)
+
+PROCEDURE Complain(data: BYTES; what, want, got: STRING);
+VAR s: Sink; shown, w, g: STRING; bad: INTEGER;
+BEGIN
+  IF want # got THEN Append(s, data); IF Text.Decode(All(s), shown, bad) # 0 THEN shown := "(bytes that are not UTF-8)" END; w := want; g := got; ASSERT(Console.ErrorLine(what + "\n" + shown + "\n--- want " + w + "\n--- got " + g) = 0) END
+END Complain;
+
+(* The library and Reference read the same: names, values, texts and places, whole and in
+   pieces of this size. Or both refuse. What the builder writes of it says the same. *)
+PROCEDURE Document(data: BYTES; size: INTEGER);
+VAR read, again, second, third: BYTES; want, got: STRING;
+BEGIN
+  Whole(data, read, again); got := Decoded(read); want := Reference.Read(data, TRUE); IF got[0] # "0" THEN got := "refused"; INC(refused) END;
+  Complain(data, "tree", want, got); ASSERT(got = want);
+  IF want # "refused" THEN Whole(again, second, third); want := Reference.Read(again, TRUE); got := Decoded(second); Complain(again, "written again", want, got); ASSERT((want = got) & (third = again)); ASSERT(Bare(got) = Bare(Decoded(read))) END;
+  got := Decoded(Pieces(data, size)); want := Reference.Read(data, FALSE); IF got[0] # "0" THEN got := "refused" END;
+  Complain(data, "events", want, got); ASSERT(want = got)
+END Document;
+
+(* The calls of the builder, by their numbers in Reference, and the document. *)
+PROCEDURE Build(calls: Reference.Calls; VAR text: STRING): INTEGER;
+VAR b: XML.Builder; i: INTEGER; c: Reference.Call; err: XML.Error;
+BEGIN
+  FOR i := 0 TO calls.count - 1 DO
+    c := calls.call[i];
+    CASE c.op OF
+      1: XML.Begin(b, c.a) | 2: XML.End(b) | 3: XML.PutAttribute(b, c.a, c.b) | 4: XML.AddText(b, c.a)
+    | 5: XML.PutText(b, c.a, c.b) | 6: XML.AddComment(b, c.a) | 7: XML.AddInstruction(b, c.a, c.b) | 8: XML.AddDeclaration(b)
+    END
+  END
+RETURN XML.Finish(b, text, err)
+END Build;
+
+PROCEDURE Status(first: INTEGER): INTEGER;
+VAR s: INTEGER;
+BEGIN
+  CASE first OF
+    0: s := XML.Ok | Reference.InvalidState: s := XML.InvalidState | Reference.InvalidName: s := XML.InvalidName
+  | Reference.InvalidCharacter: s := XML.InvalidCharacter | Reference.InvalidValue: s := XML.InvalidValue
+  END
+RETURN s
+END Status;
+
+PROCEDURE Compare(seed, count: INTEGER);
+VAR m: Maker.Maker; calls: Reference.Calls; s, text, want: STRING; i, code, status, first, built: INTEGER; data: BYTES; twice, unbound: BOOLEAN;
+BEGIN
+  Maker.Start(m, seed); refused := 0; built := 0;
+  FOR i := 1 TO count DO
+    Maker.Document(m, s, code); data := Maker.Encoded(m, s, code);
+    Document(data, 1 + Maker.Below(m, 100)); Document(Maker.Broken(m, data), 1 + Maker.Below(m, 100));
+    Document(Maker.Encoded(m, Maker.Damage(m, s), code), 1 + Maker.Below(m, 100));
+    Maker.Calls(m, calls); want := Reference.Built(calls, first, twice, unbound); text := "unchanged"; status := Build(calls, text);
+    IF (first = 0) & (twice OR unbound) THEN ASSERT(twice & (status = XML.Duplicate) OR unbound & (status = XML.InvalidNamespace))
+    ELSE ASSERT(status = Status(first)) END;
+    IF status = XML.Ok THEN INC(built); s := Reference.Read(Text.Encode(text), FALSE); Complain(Text.Encode(text), "built", want, s); ASSERT(s = want)
+    ELSE ASSERT(text = "unchanged") END
+  END;
+  (* Both kinds are there. *)
+  ASSERT((count < 100) OR (refused > count) & (refused < 2 * count + count DIV 2) & (built > count DIV 2) & (built < count));
+  ASSERT(Console.PrintLine(Text.FromInt(3 * count) + " documents, " + Text.FromInt(refused) + " of them refused, and " + Text.FromInt(count) + " built, " + Text.FromInt(count - built) + " of them refused, are the same") = 0)
+END Compare;
+
+(* The status of a document around one character. *)
+PROCEDURE Try(before: STRING; code: INTEGER; after: STRING): INTEGER;
+VAR doc: XML.Node; err: XML.Error;
+RETURN XML.Parse(before + STR(CHR(code)) + after, doc, err)
+END Try;
+
+PROCEDURE Accepts(document: STRING): BOOLEAN;
+RETURN Reference.Read(Text.Encode(document), TRUE) # "refused"
+END Accepts;
+
+PROCEDURE Classes;
+VAR e: Cases.Edge; i: INTEGER; doc: XML.Node; err: XML.Error;
+BEGIN
+  FOR i := 0 TO Cases.Edges - 1 DO
+    Cases.GetEdge(i, e);
+    IF e.code # ORD(":") THEN                              (* a name, but not one of two parts *)
+      ASSERT((Try("<", e.code, "/>") = XML.Ok) = e.starts);
+      ASSERT((Try("<a", e.code, "b/>") = XML.Ok) = e.inside);
+      ASSERT(e.starts = Accepts("<" + STR(CHR(e.code)) + "/>")); ASSERT(e.inside = Accepts("<a" + STR(CHR(e.code)) + "b/>"))
+    END;
+    ASSERT((XML.Parse("<a>&#" + Text.FromInt(e.code) + ";</a>", doc, err) = XML.Ok) = e.allowed);
+    ASSERT(e.allowed = Accepts("<a>&#" + Text.FromInt(e.code) + ";</a>"));
+    IF ~e.allowed THEN
+      ASSERT(err.code = XML.InvalidCharacter);
+      ASSERT(Try("<a>", e.code, "</a>") = XML.InvalidCharacter); ASSERT(Try("<!--", e.code, "--><a/>") = XML.InvalidCharacter)
+    END
+  END
+END Classes;
+
+PROCEDURE Fixtures;
+VAR i: INTEGER; c: Cases.Case; data, read, again, second: BYTES;
+BEGIN
+  FOR i := 0 TO Cases.Count - 1 DO
+    Cases.Get(i, c); data := Text.Encode(c.document); Whole(data, read, again);
+    IF c.tree = "refused" THEN ASSERT(read[0] # ORD("0"))
+    ELSE
+      ASSERT(read = Text.Encode(c.tree));
+      Whole(again, second, read); ASSERT(second[0] = ORD("0")); ASSERT(read = again)
+    END;
+    read := Pieces(data, 1);
+    IF c.events = "refused" THEN ASSERT(read[0] # ORD("0")) ELSE ASSERT(read = Text.Encode(c.events)) END;
+    ASSERT(Pieces(data, 3) = read); ASSERT(Pieces(data, 100) = read);
+    Complain(data, "Reference, tree", c.tree, Reference.Read(data, TRUE)); ASSERT(c.tree = Reference.Read(data, TRUE));
+    Complain(data, "Reference, events", c.events, Reference.Read(data, FALSE)); ASSERT(c.events = Reference.Read(data, FALSE))
+  END
+END Fixtures;
+
+PROCEDURE Argument(i, default: INTEGER): INTEGER;
+VAR s: STRING; bad: INTEGER;
+BEGIN IF Process.Argument(i, s) = Process.Ok THEN ASSERT(Text.ParseInt(s, default, bad) = 0) END
+RETURN default
+END Argument;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  IF Argument(1, 0) = 0 THEN Fixtures; Classes END;
+  Compare(Argument(0, 20261227), Argument(1, 400))
+RETURN 0
+END main;
+END Main.

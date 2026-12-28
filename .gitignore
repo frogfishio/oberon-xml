@@ -1,0 +1,12 @@
+/.gritpack/
+/packages/
+*/packages/
+*.bin
+QUALIFICATION.md
+/evidence/
+/*HANDOFF.md
+.observer/
+/gritpack.lock
+/observer.*
+/observations/
+/bar.json

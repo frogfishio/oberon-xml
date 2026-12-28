@@ -1,0 +1,437 @@
+MODULE XML;
+(* Asking a document. Names and paths are compared where they are, so that a search
+   needs no memory. *)
+IMPORT C := XML.Characters, UTF8 := Text.UTF8;
+
+CONST
+  (* How a name asks for its namespace. *)
+  AsWritten = 0;       (* title, media:title *)
+  Exactly = 1;         (* {http://www.w3.org/2005/Atom}title, or {}title for no namespace *)
+  Anywhere = 2;        (* {*}title *)
+
+TYPE
+  (* A name in a path: the parts of the path that are its namespace and its name. *)
+  Wanted = RECORD
+    mode: INTEGER; any: BOOLEAN;           (* any: the name is * *)
+    space, spaceCount, name, nameCount: INTEGER
+  END;
+
+(* ---- Nodes ---- *)
+
+PROCEDURE Field(v: Node; at, field: INTEGER): INTEGER;
+VAR i: INTEGER;
+BEGIN i := at * NodeSize + field
+RETURN v.nodes[i] + 256 * (v.nodes[i + 1] + 256 * (v.nodes[i + 2] + 256 * v.nodes[i + 3]))
+END Field;
+
+PROCEDURE KindOf(v: Node; at: INTEGER): INTEGER;
+RETURN v.nodes[at * NodeSize + KindAt] MOD LocalUnit
+END KindOf;
+
+PROCEDURE FieldOf(v: Node; field: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN n := 0; IF LEN(v.nodes) > 0 THEN n := Field(v, v.at, field) END
+RETURN n
+END FieldOf;
+
+(** What the node is: DocumentNode, ElementNode, TextNode, CommentNode or InstructionNode, and None if nothing was read into it. *)
+PROCEDURE Kind*(v: Node): INTEGER;
+VAR kind: INTEGER;
+BEGIN kind := None; IF LEN(v.nodes) > 0 THEN kind := KindOf(v, v.at) END
+RETURN kind
+END Kind;
+
+(** The line where the node starts in the input, from 1. 0 for None. *)
+PROCEDURE Line*(v: Node): INTEGER;
+RETURN FieldOf(v, LineAt)
+END Line;
+
+(** The column where the node starts in the input, in characters from 1. 0 for None. *)
+PROCEDURE Column*(v: Node): INTEGER;
+RETURN FieldOf(v, ColumnAt)
+END Column;
+
+PROCEDURE NameOf(v: Node; at: INTEGER): STRING;
+RETURN Decoded(v.text, Field(v, at, NameAt), Field(v, at, NameSize))
+END NameOf;
+
+PROCEDURE ValueOf(v: Node; at: INTEGER): STRING;
+RETURN Decoded(v.text, Field(v, at, TextAt), Field(v, at, TextSize))
+END ValueOf;
+
+(** The name of an element as it is written, with its prefix, or the target of an instruction. Empty for other nodes. *)
+PROCEDURE Name*(v: Node): STRING;
+VAR s: STRING;
+BEGIN IF LEN(v.nodes) > 0 THEN s := NameOf(v, v.at) END
+RETURN s
+END Name;
+
+(* Where the local part of a name starts, counted from the start of the name. *)
+PROCEDURE LocalStart(v: Node; at: INTEGER): INTEGER;
+RETURN Field(v, at, KindAt) DIV LocalUnit
+END LocalStart;
+
+PROCEDURE LocalOf(v: Node; at: INTEGER): STRING;
+VAR skip: INTEGER;
+BEGIN skip := LocalStart(v, at)
+RETURN Decoded(v.text, Field(v, at, NameAt) + skip, Field(v, at, NameSize) - skip)
+END LocalOf;
+
+(** The name without its prefix: thumbnail for <media:thumbnail>. *)
+PROCEDURE LocalName*(v: Node): STRING;
+VAR s: STRING;
+BEGIN IF LEN(v.nodes) > 0 THEN s := LocalOf(v, v.at) END
+RETURN s
+END LocalName;
+
+(* Below 0, 0 or above 0, as in Order for the names of the reader. *)
+PROCEDURE OrderPrefix(v: Node; declaration: INTEGER; name: BYTES; start, count: INTEGER): INTEGER;
+VAR skip, size, at, i, order: INTEGER;
+BEGIN
+  skip := LocalStart(v, declaration); size := 0; IF skip > 0 THEN size := Field(v, declaration, NameSize) - skip END;
+  order := count - size; at := Field(v, declaration, NameAt) + skip; i := 0;
+  WHILE (order = 0) & (i < count) DO order := name[start + i] - v.text[at + i]; INC(i) END
+RETURN order
+END OrderPrefix;
+
+(* The declaration of a prefix, a part of name, that applies in the element at, or 0. The search takes a few steps for any number of
+   declarations. *)
+PROCEDURE Declared(v: Node; name: BYTES; start, count, at: INTEGER): INTEGER;
+VAR first, low, high, middle, found, last, order, i: INTEGER;
+BEGIN
+  first := Field(v, 0, EndAt) * NodeSize; low := 0; high := (LEN(v.nodes) - first) DIV PlaceSize; found := 0;
+  last := at + Field(v, at, TextSize);     (* No later one applies here. *)
+  WHILE low < high DO
+    middle := (low + high) DIV 2; i := first + middle * PlaceSize;
+    i := v.nodes[i] + 256 * (v.nodes[i + 1] + 256 * (v.nodes[i + 2] + 256 * v.nodes[i + 3]));
+    order := OrderPrefix(v, i, name, start, count);
+    IF (order > 0) OR (order = 0) & (i <= last) THEN low := middle + 1; IF order = 0 THEN found := i END ELSE high := middle END
+  END;
+  (* The last one before here can be that of an element that has ended. Then it is one of those that this one hides. *)
+  WHILE (found # 0) & (Field(v, Field(v, found, ParentAt), EndAt) <= at) DO found := Field(v, found, SpaceAt) END
+RETURN found
+END Declared;
+
+PROCEDURE SpaceOf(v: Node; at: INTEGER): STRING;
+VAR s: STRING; space: INTEGER;
+BEGIN
+  space := Field(v, at, SpaceAt);
+  IF KindOf(v, at) = DeclarationNode THEN s := XMLNSNamespace
+  ELSIF space = XMLSpaceNode THEN s := XMLNamespace
+  ELSIF space # NoSpaceNode THEN s := ValueOf(v, space) END
+RETURN s
+END SpaceOf;
+
+(** The namespace of an element, such as http://www.w3.org/2005/Atom. Empty if it has none, and for other nodes. *)
+PROCEDURE Namespace*(v: Node): STRING;
+VAR s: STRING;
+BEGIN IF LEN(v.nodes) > 0 THEN s := SpaceOf(v, v.at) END
+RETURN s
+END Namespace;
+
+(** All text inside an element or a document, at any depth and in order, with the white space, and without comments and
+    instructions. Of a text or a comment that itself, and of an instruction what follows its target. *)
+PROCEDURE Text*(v: Node): STRING;
+VAR s: STRING; i, kind: INTEGER;
+BEGIN
+  kind := Kind(v);
+  IF (kind = ElementNode) OR (kind = DocumentNode) THEN
+    FOR i := v.at + 1 TO Field(v, v.at, EndAt) - 1 DO
+      IF KindOf(v, i) = TextNode THEN AddDecoded(v.text, Field(v, i, TextAt), Field(v, i, TextSize), s) END
+    END
+  ELSIF kind # None THEN s := ValueOf(v, v.at) END
+RETURN s
+END Text;
+
+(** What the node is in. FALSE for a document and for None, and then `item` is unchanged. `item` may be `v` itself. *)
+PROCEDURE Parent*(v: Node; VAR item: Node): BOOLEAN;
+VAR found: BOOLEAN; at: INTEGER;
+BEGIN
+  found := (LEN(v.nodes) > 0) & (v.at > 0);
+  IF found THEN at := Field(v, v.at, ParentAt); item := v; item.at := at END
+RETURN found
+END Parent;
+
+(* ---- Names ---- *)
+
+(* Whether count bytes of the text from start on are the UTF-8 of size characters of s from from on. *)
+PROCEDURE Same(v: Node; start, count: INTEGER; s: STRING; from, size: INTEGER): BOOLEAN;
+VAR i, end, c, n, k: INTEGER; same: BOOLEAN; code: ARRAY 4 OF BYTE;   (* LIMITS.md#fixed-by-the-standard *)
+BEGIN
+  end := start + count; i := from; same := size <= count;
+  WHILE same & (i < from + size) DO
+    c := ORD(s[i]); INC(i);
+    IF c < 128 THEN same := (start < end) & (v.text[start] = c); INC(start)
+    ELSE
+      n := 0; ASSERT(UTF8.Encode(code, n, c) = UTF8.Ok); same := start + n <= end; k := 0;
+      WHILE same & (k < n) DO same := v.text[start + k] = code[k]; INC(k) END; INC(start, n)
+    END
+  END
+RETURN same & (start = end)
+END Same;
+
+PROCEDURE PartIs(path: STRING; start, count: INTEGER; s: STRING): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN same := count = LEN(s); i := 0; WHILE same & (i < count) DO same := path[start + i] = s[i]; INC(i) END
+RETURN same
+END PartIs;
+
+(* Whether the name of the node at, from byte skip on, is the one wanted. *)
+PROCEDURE IsNamed(v: Node; at, skip: INTEGER; path: STRING; wanted: Wanted): BOOLEAN;
+RETURN wanted.any OR Same(v, Field(v, at, NameAt) + skip, Field(v, at, NameSize) - skip, path, wanted.name, wanted.nameCount)
+END IsNamed;
+
+PROCEDURE IsInSpace(v: Node; at: INTEGER; path: STRING; wanted: Wanted): BOOLEAN;
+VAR space: INTEGER; ok: BOOLEAN;
+BEGIN
+  space := Field(v, at, SpaceAt);
+  IF KindOf(v, at) = DeclarationNode THEN ok := PartIs(path, wanted.space, wanted.spaceCount, XMLNSNamespace)
+  ELSIF space = XMLSpaceNode THEN ok := PartIs(path, wanted.space, wanted.spaceCount, XMLNamespace)
+  ELSIF space # NoSpaceNode THEN ok := Same(v, Field(v, space, TextAt), Field(v, space, TextSize), path, wanted.space, wanted.spaceCount)
+  ELSE ok := wanted.spaceCount = 0 END
+RETURN ok
+END IsInSpace;
+
+PROCEDURE Matches(v: Node; at: INTEGER; path: STRING; wanted: Wanted): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  IF wanted.mode = AsWritten THEN ok := IsNamed(v, at, 0, path, wanted)
+  ELSE ok := IsNamed(v, at, LocalStart(v, at), path, wanted) & ((wanted.mode = Anywhere) OR IsInSpace(v, at, path, wanted)) END
+RETURN ok
+END Matches;
+
+(* One name from path[at] on, up to a / or the end. FALSE if it is not written correctly. *)
+PROCEDURE TakeName(path: STRING; VAR at: INTEGER; VAR wanted: Wanted): BOOLEAN;
+VAR start, colon: INTEGER; fresh: Wanted; ok: BOOLEAN;
+BEGIN
+  wanted := fresh; ok := TRUE;
+  IF (at < LEN(path)) & (path[at] = "{") THEN
+    INC(at); wanted.mode := Exactly; start := at;
+    WHILE (at < LEN(path)) & (path[at] # "}") DO INC(at) END;
+    ok := at < LEN(path); wanted.space := start; wanted.spaceCount := at - start;
+    IF (at - start = 1) & (path[start] = "*") THEN wanted.mode := Anywhere END;
+    INC(at)
+  END;
+  start := at; colon := -1;
+  IF ok & (at < LEN(path)) & (path[at] = "*") THEN wanted.any := TRUE; INC(at)
+  ELSE
+    WHILE ok & (at < LEN(path)) & (path[at] # "/") DO
+      IF path[at] = ":" THEN ok := (at > start) & (colon < 0) & (wanted.mode = AsWritten); colon := at
+      ELSE ok := C.IsNameStart(ORD(path[at])) OR (at > start) & (colon # at - 1) & C.IsNameChar(ORD(path[at])) END;
+      INC(at)
+    END;
+    wanted.name := start; wanted.nameCount := at - start; ok := ok & (at > start) & (colon # at - 1)
+  END
+RETURN ok & ((at >= LEN(path)) OR (path[at] = "/"))
+END TakeName;
+
+(* Only one name, not a path. *)
+PROCEDURE TakeOnly(name: STRING; VAR wanted: Wanted): BOOLEAN;
+VAR at: INTEGER;
+BEGIN at := 0
+RETURN TakeName(name, at, wanted) & (at = LEN(name))
+END TakeOnly;
+
+(* ---- Finding ---- *)
+
+PROCEDURE IsPath(path: STRING): BOOLEAN;
+VAR at: INTEGER; wanted: Wanted; ok: BOOLEAN;
+BEGIN
+  at := 0; ok := TakeName(path, at, wanted);
+  WHILE ok & (at < LEN(path)) DO INC(at); ok := TakeName(path, at, wanted) END
+RETURN ok
+END IsPath;
+
+(* The first match of a correct path below v, from node at on, or -1. It goes down only where the names match, and reads the path
+   again only when it goes up. *)
+PROCEDURE Seek(v: Node; path: STRING; at: INTEGER): INTEGER;
+VAR found, end, inside, up, level, next, i: INTEGER; wanted: Wanted; ok: BOOLEAN;
+BEGIN
+  found := -1; end := Field(v, v.at, EndAt); inside := -1; next := 0;
+  WHILE (found < 0) & (at < end) DO
+    ok := KindOf(v, at) = ElementNode;
+    IF ok THEN
+      up := Field(v, at, ParentAt);
+      IF up # inside THEN                  (* wanted is that of the children of inside, and next is where the path goes on *)
+        IF (inside >= 0) & (up > inside) THEN INC(next); ok := TakeName(path, next, wanted)
+        ELSE
+          i := up; level := 0; WHILE i # v.at DO i := Field(v, i, ParentAt); INC(level) END;
+          next := 0; ok := TakeName(path, next, wanted);
+          FOR i := 1 TO level DO INC(next); ok := ok & TakeName(path, next, wanted) END
+        END;
+        ASSERT(ok); inside := up
+      END;
+      ok := Matches(v, at, path, wanted)
+    END;
+    IF ok & (next >= LEN(path)) THEN found := at
+    ELSIF ok THEN INC(at)
+    ELSE at := Field(v, at, EndAt) END
+  END
+RETURN found
+END Seek;
+
+(** The first element at `path`, counted from `v`. Missing if there is none, InvalidName for a path that is not written correctly.
+    `item` changes only on Ok.
+
+    A path is one name, or several with / between them, each inside the one before: rss/channel/title. That of a document starts
+    with its outermost element. The empty path is `v` itself. The names are title or media:title, as it is written in the file,
+    whatever its namespace; {http://www.w3.org/2005/Atom}title for this namespace, whatever the prefix; {}title without a namespace;
+    and {*}title in any. A * in place of title stands for every element.
+
+    An attribute has no path: find its element, and use `GetAttribute`. *)
+PROCEDURE Find*(v: Node; path: STRING; VAR item: Node): INTEGER;
+VAR status, at: INTEGER;
+BEGIN
+  status := Missing;
+  IF LEN(path) = 0 THEN IF Kind(v) # None THEN item := v; status := Ok END
+  ELSIF ~IsPath(path) THEN status := InvalidName
+  ELSIF Kind(v) # None THEN
+    at := Seek(v, path, v.at + 1);
+    IF at >= 0 THEN item := v; item.at := at; status := Ok END
+  END
+RETURN status
+END Find;
+
+(** All text inside the first element at `path`, as `Text` gives it. The path and the statuses are those of `Find`. Ok with an empty
+    text for an element that is there and empty. `value` changes only on Ok, so set it to a default before. *)
+PROCEDURE GetText*(v: Node; path: STRING; VAR value: STRING): INTEGER;
+VAR item: Node; status: INTEGER;
+BEGIN status := Find(v, path, item); IF status = Ok THEN value := Text(item) END
+RETURN status
+END GetText;
+
+(* ---- Walking ---- *)
+
+PROCEDURE Within(v: Node; index: INTEGER): BOOLEAN;
+RETURN (LEN(v.nodes) > 0) & (index >= 0) & (index < Field(v, v.at, EndAt) - v.at)
+END Within;
+
+(*! Set `index` to 0 before each loop, and give each loop its own: one from `NextElement`, `NextInside` or `NextAttribute` compiles
+    here too, and gives wrong items. *)
+(** The next thing directly inside `v`, in the order of the input: an element, a text, a comment or an instruction. White space
+    between elements is a text. `index` starts at 0 and is moved on. FALSE after the last one, and then nothing changes. *)
+PROCEDURE Next*(v: Node; VAR index: INTEGER; VAR item: Node): BOOLEAN;
+VAR at: INTEGER; found: BOOLEAN;
+BEGIN
+  found := Within(v, index);
+  IF found THEN
+    IF index > 0 THEN at := Field(v, v.at + index, EndAt)
+    ELSE at := v.at + 1; IF Kind(v) = ElementNode THEN INC(at, Field(v, v.at, TextSize)) END END;
+    found := at < Field(v, v.at, EndAt);
+    IF found THEN index := at - v.at; item := v; item.at := at END
+  END
+RETURN found
+END Next;
+
+(*! Does the path come from outside the program? Try it with `Find` first. One that is not written correctly is a mistake in the
+    program here, and stops it. *)
+(** The next element at `path`, which is written as for `Find`, in the order of the input. `index` starts at 0 and is moved on.
+    FALSE after the last one, and then nothing changes. *)
+PROCEDURE NextElement*(v: Node; path: STRING; VAR index: INTEGER; VAR item: Node): BOOLEAN;
+VAR at: INTEGER;
+BEGIN
+  ASSERT(IsPath(path)); at := -1;   (* a path is written as order/line: no / in front, no dots, no @ *)
+  IF Within(v, index) THEN
+    IF index = 0 THEN at := v.at + 1 ELSE at := Field(v, v.at + index, EndAt) END;
+    at := Seek(v, path, at);
+    IF at >= 0 THEN index := at - v.at; item := v; item.at := at END
+  END
+RETURN at >= 0
+END NextElement;
+
+(*! Does the name come from outside the program? One that is not written correctly stops the program, as with `NextElement`. *)
+(** The next element with this name inside `v`, at any depth, in the order of the input. The name is one of a path, such as title,
+    {*}title or *. `index` starts at 0 and is moved on. FALSE after the last one, and then nothing changes. *)
+PROCEDURE NextInside*(v: Node; name: STRING; VAR index: INTEGER; VAR item: Node): BOOLEAN;
+VAR at, end: INTEGER; found: BOOLEAN; wanted: Wanted;
+BEGIN
+  ASSERT(TakeOnly(name, wanted)); found := FALSE;   (* one name, such as line or {*}line, and no path *)
+  IF Within(v, index) THEN
+    at := v.at + index + 1; end := Field(v, v.at, EndAt);
+    WHILE (at < end) & ~found DO
+      found := (KindOf(v, at) = ElementNode) & Matches(v, at, name, wanted); IF ~found THEN INC(at) END
+    END;
+    IF found THEN index := at - v.at; item := v; item.at := at END
+  END
+RETURN found
+END NextInside;
+
+(* ---- Attributes ---- *)
+
+(** The value of an attribute of the element `v`. The name is written as in a path. An attribute without a prefix has no namespace,
+    also if the element has one. Missing if it is not there, or `v` is no element, and InvalidName for a name that is not written
+    correctly. `value` changes only on Ok, so set it to a default before. *)
+PROCEDURE GetAttribute*(v: Node; name: STRING; VAR value: STRING): INTEGER;
+VAR status, at, end: INTEGER; wanted: Wanted;
+BEGIN
+  status := Missing;
+  IF ~TakeOnly(name, wanted) THEN status := InvalidName
+  ELSIF Kind(v) = ElementNode THEN
+    at := v.at + 1; end := at + Field(v, v.at, TextSize);
+    WHILE (at < end) & (status = Missing) DO
+      IF Matches(v, at, name, wanted) THEN value := ValueOf(v, at); status := Ok END;
+      INC(at)
+    END
+  END
+RETURN status
+END GetAttribute;
+
+(** The next attribute of the element `v`, in the order of the input, also the xmlns attributes. Those have the namespace
+    XMLNSNamespace. `index` starts at 0 and is moved on. FALSE after the last one, and then nothing changes. *)
+PROCEDURE NextAttribute*(v: Node; VAR index: INTEGER; VAR attribute: Attribute): BOOLEAN;
+VAR at: INTEGER; found: BOOLEAN;
+BEGIN
+  found := (Kind(v) = ElementNode) & (index >= 0) & (index < FieldOf(v, TextSize));
+  IF found THEN
+    INC(index); at := v.at + index;
+    attribute.name := NameOf(v, at); attribute.localName := LocalOf(v, at); attribute.namespace := SpaceOf(v, at);
+    attribute.value := ValueOf(v, at); attribute.line := Field(v, at, LineAt); attribute.column := Field(v, at, ColumnAt)
+  END
+RETURN found
+END NextAttribute;
+
+(*! Is this the namespace of an element or an attribute? For those use `Namespace` and `NextAttribute`. *)
+(** The namespace that a prefix stands for at `v`, for names in a text or a value, such as xsi:type="xs:date". The empty prefix is
+    the default namespace. Missing if it is not declared there. `namespace` changes only on Ok. *)
+PROCEDURE GetNamespace*(v: Node; prefix: STRING; VAR namespace: STRING): INTEGER;
+VAR status, at: INTEGER; name: BYTES;
+BEGIN
+  status := Missing;
+  IF Kind(v) # None THEN
+    IF prefix = "xml" THEN namespace := XMLNamespace; status := Ok
+    ELSE
+      at := v.at; IF KindOf(v, at) # ElementNode THEN at := Field(v, at, ParentAt) END;
+      name := Encoded(prefix); at := Declared(v, name, 0, LEN(name), at);
+      IF (at # 0) & (Field(v, at, TextSize) > 0) THEN namespace := ValueOf(v, at); status := Ok END
+    END
+  END
+RETURN status
+END GetNamespace;
+(* ---- With a default ---- *)
+
+(*! Which of the two texts is the path? The first. Exchanged, the call compiles, and gives the path back or stops the program. Does
+    the path come from outside the program? Take `GetText`, which gives InvalidName for a wrong one. *)
+(** All text inside the first element at `path`, or `default` if there is none. An element that is there and empty gives an empty
+    text. The path is written as for `Find`, such as order/customer, without a / in front, without . and .. and without @. One that
+    is not is a mistake in the program and stops it, as with `NextElement`, because the default would look like missing data. *)
+PROCEDURE TextOr*(v: Node; path, default: STRING): STRING;
+VAR value: STRING;
+BEGIN
+  ASSERT((LEN(path) = 0) OR IsPath(path));   (* a path is written as order/line: no / in front, no dots, and AttributeOr for an attribute *)
+  IF GetText(v, path, value) # Ok THEN value := default END
+RETURN value
+END TextOr;
+
+(*! Which of the two texts is the name? The first. Exchanged, the call compiles, and gives the name back or stops the program. Does
+    the name come from outside the program? Take `GetAttribute`, which gives InvalidName for a wrong one. *)
+(** The value of an attribute of the element `v`, or `default` if it is not there or `v` is no element. The name is one, such as id
+    or xlink:href, without @ and without a path: find the element first. One that is not written correctly is a mistake in the
+    program and stops it. *)
+PROCEDURE AttributeOr*(v: Node; name, default: STRING): STRING;
+VAR value: STRING; wanted: Wanted;
+BEGIN
+  ASSERT(TakeOnly(name, wanted));   (* one name, such as id or xlink:href: no @ and no path *)
+  IF GetAttribute(v, name, value) # Ok THEN value := default END
+RETURN value
+END AttributeOr;
+END XML.

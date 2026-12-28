@@ -1,0 +1,358 @@
+MODULE XML;
+(* Reading a document. XML.Reader finds what is XML. This part writes down each
+   event as a node, and finds the namespace of each name when its tag is complete.
+
+   Until an element ends, some fields of its nodes have other uses. Of an element:
+     EndAt     where its tag starts in the input, for an error
+   Of an attribute, until its tag is complete:
+     EndAt     where it starts in the input, for an error
+   Of a declaration, an attribute xmlns or xmlns:p, once its tag is complete:
+     EndAt     the declaration of the same prefix around it, which it hides, or 0
+     SpaceAt   the entry of its namespace *)
+IMPORT S := XML.Status, R := XML.Reader, C := XML.Characters, Bytes, Math, Managed := Bytes.Managed, UTF8 := Text.UTF8;
+
+CONST
+  (* Groups of names. *)
+  Prefixes = 0;                            (* Current is the declaration that applies now, or 0. The empty name is the default. *)
+  Spaces = 1;                              (* Namespaces. The number of the entry stands for it. *)
+  Attributes = 2;                          (* Plus such a number: local names. Current is the last element with such an attribute. *)
+
+  (* For a prefix, its declarations so far, the first and the last, by their numbers in the store of declarations. *)
+  FirstAt = 28; LastAt = 32;
+  (* An item there: the declaration, and the next one of this prefix. *)
+  NodeAt = 0; NextAt = 4;
+
+TYPE
+  Parser = RECORD
+    reader: R.Reader; limits: Limits;
+    failure: Error;
+    nodes: Store; names: Names;            (* names.text is the text of the document. *)
+    declarations: Store;
+    open: INTEGER;                         (* The innermost open element. *)
+    running: BOOLEAN                       (* The text or comment of the last node has more to come. *)
+  END;
+
+(* Only the first failure counts. *)
+PROCEDURE Fail(VAR p: Parser; status, reason, offset, line, column: INTEGER);
+BEGIN
+  IF p.failure.code = Ok THEN
+    p.failure.code := status; p.failure.why := reason; p.failure.offset := offset; p.failure.line := line; p.failure.column := column
+  END
+END Fail;
+
+(* A failure at a node whose EndAt still says where it starts. *)
+PROCEDURE FailAt(VAR p: Parser; status, reason, node: INTEGER);
+BEGIN Fail(p, status, reason, Get(p.nodes, node, EndAt), Get(p.nodes, node, LineAt), Get(p.nodes, node, ColumnAt))
+END FailAt;
+
+(* The next node of the document. With name, the data of e is its name. *)
+PROCEDURE Append(VAR p: Parser; kind: INTEGER; e: R.Event; name: BOOLEAN);
+VAR at, start: INTEGER;
+BEGIN
+  IF p.nodes.count > p.limits.nodes THEN Fail(p, TooLarge, S.ManyNodes, e.offset, e.line, e.column)
+  ELSIF ~Grow(p.nodes) THEN Fail(p, NoSpace, S.NoReason, e.offset, e.line, e.column)
+  ELSE
+    at := p.nodes.count - 1; start := Size(p.names.text);
+    Set(p.nodes, at, KindAt, kind); Set(p.nodes, at, ParentAt, p.open);
+    IF (kind = ElementNode) OR (kind = AttributeNode) THEN Set(p.nodes, at, EndAt, e.offset) ELSE Set(p.nodes, at, EndAt, at + 1) END;
+    Set(p.nodes, at, LineAt, e.line); Set(p.nodes, at, ColumnAt, e.column); Set(p.nodes, at, NameAt, start);
+    IF name THEN PutArray(p.names.text, e.data, e.count); Set(p.nodes, at, NameSize, e.count) END;
+    Set(p.nodes, at, TextAt, Size(p.names.text))
+  END
+END Append;
+
+(* Add the data of e to the text of the last node. *)
+PROCEDURE AddData(VAR p: Parser; e: R.Event);
+VAR at: INTEGER;
+BEGIN
+  PutArray(p.names.text, e.data, e.count); p.running := ~e.last;
+  IF e.last THEN at := p.nodes.count - 1; Set(p.nodes, at, TextSize, Size(p.names.text) - Get(p.nodes, at, TextAt)) END
+END AddData;
+
+(* ---- Namespaces ---- *)
+
+(* Production 7 of Namespaces in XML, QName: a name, or two with a colon between them. ok turns FALSE if it is none. The result is
+   where the local part starts. *)
+PROCEDURE Split(name: ARRAY OF BYTE; count: INTEGER; VAR ok: BOOLEAN): INTEGER;
+VAR i, colon, scalar: INTEGER; part: Bytes.Range;
+BEGIN
+  colon := -1; ok := TRUE;
+  FOR i := 0 TO count - 1 DO IF name[i] = ORD(":") THEN ok := ok & (colon < 0); colon := i END END;
+  IF colon >= 0 THEN
+    ok := ok & (colon > 0) & (colon < count - 1);
+    IF ok THEN part.start := colon + 1; part.count := count - part.start; ok := (UTF8.Next(name, part, scalar) = UTF8.Ok) & C.IsNameStart(scalar) END
+  END
+RETURN colon + 1
+END Split;
+
+(* Split the name of the node that e began. *)
+PROCEDURE SplitName(VAR p: Parser; kind: INTEGER; e: R.Event);
+VAR local: INTEGER; ok: BOOLEAN;
+BEGIN
+  local := Split(e.data, e.count, ok);
+  IF ~ok OR (kind = InstructionNode) & (local > 0) THEN
+    (* One in the tag counts only if the tag is complete, like all others. *)
+    IF (kind = InstructionNode) OR (kind = None) THEN Fail(p, InvalidNamespace, S.BadQName, e.offset, e.line, e.column) ELSE local := NotAName END
+  END;
+  IF kind # None THEN Set(p.nodes, p.nodes.count - 1, KindAt, kind + LocalUnit * local) END
+END SplitName;
+
+PROCEDURE LocalAt(p: Parser; node: INTEGER): INTEGER;
+RETURN Get(p.nodes, node, KindAt) DIV LocalUnit
+END LocalAt;
+
+PROCEDURE TextIs(p: Parser; start, count: INTEGER; text: ARRAY OF BYTE): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN
+  same := count = LEN(text); i := 0;
+  WHILE same & (i < count) DO same := ByteAt(p.names.text, start + i) = text[i]; INC(i) END
+RETURN same
+END TextIs;
+
+(* Keep the declaration a of the prefix entry for the list after the nodes. FALSE if there is no memory. *)
+PROCEDURE Remember(VAR p: Parser; entry, a: INTEGER): BOOLEAN;
+VAR n: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := TRUE; IF p.declarations.count = 0 THEN ok := Grow(p.declarations) END;               (* number 0 is none *)
+  ok := ok & Grow(p.declarations);
+  IF ok THEN
+    n := p.declarations.count - 1; Set(p.declarations, n, NodeAt, a);
+    IF Get(p.names.entries, entry, FirstAt) = 0 THEN Set(p.names.entries, entry, FirstAt, n)
+    ELSE Set(p.declarations, Get(p.names.entries, entry, LastAt), NextAt, n) END;
+    Set(p.names.entries, entry, LastAt, n)
+  END
+RETURN ok
+END Remember;
+
+(* Add the declarations of all prefixes in the tree of names at entry to g. *)
+PROCEDURE PutDeclarations(p: Parser; entry: INTEGER; VAR g: Gather);
+VAR n, a, i: INTEGER;
+BEGIN
+  IF entry # 0 THEN
+    PutDeclarations(p, Get(p.names.entries, entry, LeftAt), g);
+    IF Get(p.names.entries, entry, GroupAt) = Prefixes THEN
+      n := Get(p.names.entries, entry, FirstAt);
+      WHILE n # 0 DO
+        a := Get(p.declarations, n, NodeAt); FOR i := 1 TO PlaceSize DO PutByte(g, a MOD 256); a := a DIV 256 END;
+        n := Get(p.declarations, n, NextAt)
+      END
+    END;
+    PutDeclarations(p, Get(p.names.entries, entry, RightAt), g)
+  END
+END PutDeclarations;
+
+(* The bytes of a value as `Format` writes it. *)
+PROCEDURE Written(p: Parser; start, count: INTEGER): INTEGER;
+VAR i, size: INTEGER;
+BEGIN
+  size := count;
+  FOR i := start TO start + count - 1 DO
+    CASE ByteAt(p.names.text, i) OF 38, 10, 13: INC(size, 4) | 60, 62, 9: INC(size, 3) | 34: INC(size, 5) ELSE END   (* & < > " *)
+  END
+RETURN size
+END Written;
+
+(* An attribute xmlns or xmlns:p. The check of its value comes first, as it is in the order of the attributes. *)
+PROCEDURE Declare(VAR p: Parser; a: INTEGER);
+CONST Space = "http://www.w3.org/XML/1998/namespace"::bytes; XMLNSSpace = "http://www.w3.org/2000/xmlns/"::bytes;
+VAR local, start, count, value, size, entry, space: INTEGER; isXML: BOOLEAN;
+BEGIN
+  local := LocalAt(p, a); start := Get(p.nodes, a, NameAt) + local; count := Get(p.nodes, a, NameSize) - local;
+  value := Get(p.nodes, a, TextAt); size := Get(p.nodes, a, TextSize); isXML := TextIs(p, value, size, Space);
+  IF local = 0 THEN count := 0; IF isXML OR TextIs(p, value, size, XMLNSSpace) THEN FailAt(p, InvalidNamespace, S.Reserved, a) END
+  ELSIF TextIs(p, start, count, "xmlns"::bytes) OR TextIs(p, value, size, XMLNSSpace) OR (TextIs(p, start, count, "xml"::bytes) # isXML) THEN
+    FailAt(p, InvalidNamespace, S.Reserved, a)
+  ELSIF size = 0 THEN FailAt(p, InvalidNamespace, S.EmptyNamespace, a) END;
+  (* Parts of a document repeat it, so a long one could make many small parts huge. *)
+  IF (size > p.limits.namespace) OR (Written(p, value, size) > p.limits.namespace) THEN FailAt(p, TooLarge, S.LongSpace, a) END;
+  IF p.failure.code = Ok THEN
+    entry := Enter(p.names, Prefixes, start, count); space := Enter(p.names, Spaces, value, size);
+    IF (entry = 0) OR (space = 0) OR ~Remember(p, entry, a) THEN FailAt(p, NoSpace, S.NoReason, a)
+    ELSE
+      Set(p.nodes, a, KindAt, DeclarationNode + LocalUnit * local); Set(p.nodes, a, SpaceAt, space);
+      Set(p.nodes, a, EndAt, Get(p.names.entries, entry, CurrentAt)); Set(p.names.entries, entry, CurrentAt, a)
+    END
+  END
+END Declare;
+
+(* A part of the text, for an error. *)
+PROCEDURE Said(p: Parser; start, count: INTEGER): STRING;
+VAR g: Gather; data: BYTES; i: INTEGER;
+BEGIN FOR i := start TO start + count - 1 DO PutByte(g, ByteAt(p.names.text, i)) END; data := Gathered(g)
+RETURN Decoded(data, 0, LEN(data))
+END Said;
+
+(* Find the namespace of an element, or of an attribute with a prefix. *)
+PROCEDURE Resolve(VAR p: Parser; n: INTEGER);
+VAR start, count, entry, space: INTEGER;
+BEGIN
+  start := Get(p.nodes, n, NameAt); count := Math.Max(LocalAt(p, n) - 1, 0);
+  IF TextIs(p, start, count, "xml"::bytes) THEN Set(p.nodes, n, SpaceAt, XMLSpaceNode)
+  ELSIF TextIs(p, start, count, "xmlns"::bytes) THEN FailAt(p, InvalidNamespace, S.Reserved, n)
+  ELSE
+    space := 0;
+    IF p.names.root # 0 THEN entry := Lookup(p.names, Prefixes, start, count); IF entry # 0 THEN space := Get(p.names.entries, entry, CurrentAt) END END;
+    IF space # 0 THEN Set(p.nodes, n, SpaceAt, space)
+    ELSIF count > 0 THEN FailAt(p, InvalidNamespace, S.Undeclared, n); p.failure.about := Said(p, start, count) END
+  END
+END Resolve;
+
+(* No attribute a of this element, with a prefix, may have the namespace and the local name of another. *)
+PROCEDURE CheckTwice(VAR p: Parser; a: INTEGER);
+VAR space, local, entry: INTEGER;
+BEGIN
+  space := Get(p.nodes, a, SpaceAt); IF space = XMLSpaceNode THEN space := 0 ELSE space := Get(p.nodes, space, SpaceAt) END;
+  local := LocalAt(p, a); entry := Enter(p.names, Attributes + space, Get(p.nodes, a, NameAt) + local, Get(p.nodes, a, NameSize) - local);
+  IF entry = 0 THEN FailAt(p, NoSpace, S.NoReason, a)
+  ELSIF Get(p.names.entries, entry, CurrentAt) = p.open THEN FailAt(p, Duplicate, S.SameName, a)
+  ELSE Set(p.names.entries, entry, CurrentAt, p.open) END
+END CheckTwice;
+
+PROCEDURE IsDeclared(p: Parser; a: INTEGER): BOOLEAN;
+VAR local, start: INTEGER;
+BEGIN local := LocalAt(p, a); start := Get(p.nodes, a, NameAt)
+RETURN (local = 6) & TextIs(p, start, 5, "xmlns"::bytes) OR (local = 0) & TextIs(p, start, Get(p.nodes, a, NameSize), "xmlns"::bytes)   (* LIMITS.md#fixed-by-the-standard *)
+END IsDeclared;
+
+(* The tag of the open element is complete. *)
+PROCEDURE EndTag(VAR p: Parser);
+VAR a, last: INTEGER;
+BEGIN
+  last := p.nodes.count - 1; Set(p.nodes, p.open, TextSize, last - p.open);
+  FOR a := p.open TO last DO IF LocalAt(p, a) = NotAName THEN FailAt(p, InvalidNamespace, S.BadQName, a) END END;
+  a := p.open + 1;
+  WHILE (a <= last) & (p.failure.code = Ok) DO IF IsDeclared(p, a) THEN Declare(p, a) END; INC(a) END;
+  IF p.failure.code = Ok THEN Resolve(p, p.open) END;
+  a := p.open + 1;
+  WHILE (a <= last) & (p.failure.code = Ok) DO
+    IF Get(p.nodes, a, KindAt) MOD LocalUnit = AttributeNode THEN
+      IF LocalAt(p, a) > 0 THEN Resolve(p, a); IF p.failure.code = Ok THEN CheckTwice(p, a) END END;
+      IF p.failure.code = Ok THEN Set(p.nodes, a, EndAt, a + 1) END
+    END;
+    INC(a)
+  END
+END EndTag;
+
+(* The declarations of the element that ends no longer apply. *)
+PROCEDURE CloseElement(VAR p: Parser);
+VAR a, local, entry: INTEGER;
+BEGIN
+  FOR a := p.open + 1 TO p.open + Get(p.nodes, p.open, TextSize) DO
+    IF Get(p.nodes, a, KindAt) MOD LocalUnit = DeclarationNode THEN
+      local := LocalAt(p, a);
+      IF local = 0 THEN entry := Lookup(p.names, Prefixes, 0, 0)
+      ELSE entry := Lookup(p.names, Prefixes, Get(p.nodes, a, NameAt) + local, Get(p.nodes, a, NameSize) - local) END;
+      Set(p.names.entries, entry, CurrentAt, Get(p.nodes, a, EndAt)); Set(p.nodes, a, SpaceAt, Get(p.nodes, a, EndAt)); Set(p.nodes, a, EndAt, a + 1)
+    END
+  END;
+  Set(p.nodes, p.open, EndAt, p.nodes.count); p.open := Get(p.nodes, p.open, ParentAt)
+END CloseElement;
+
+(* ---- Events ---- *)
+
+PROCEDURE Accept(VAR p: Parser; e: R.Event);
+BEGIN
+  CASE e.kind OF
+    R.StartElement:
+      Append(p, ElementNode, e, TRUE); IF p.failure.code = Ok THEN SplitName(p, ElementNode, e); p.open := p.nodes.count - 1 END
+  | R.Attribute: Append(p, AttributeNode, e, TRUE); IF p.failure.code = Ok THEN SplitName(p, AttributeNode, e) END
+  | R.Instruction: Append(p, InstructionNode, e, TRUE); IF p.failure.code = Ok THEN SplitName(p, InstructionNode, e) END
+  | R.StartContent: EndTag(p)
+  | R.EndElement: CloseElement(p)
+  | R.Value: AddData(p, e)
+  | R.Text: IF ~p.running THEN Append(p, TextNode, e, FALSE) END; IF p.failure.code = Ok THEN AddData(p, e) END
+  | R.Comment: IF ~p.running THEN Append(p, CommentNode, e, FALSE) END; IF p.failure.code = Ok THEN AddData(p, e) END
+  | R.DoctypeName: SplitName(p, None, e)       (* not kept, but its name has the same rule *)
+  END
+END Accept;
+
+PROCEDURE ReadAll(VAR p: Parser; data: BYTES);
+VAR block: ARRAY 4096 OF BYTE; from, input: Bytes.Range; e: R.Event; status, start: INTEGER; found: R.Error;   (* LIMITS.md#blocks-for-copying *)
+BEGIN
+  status := R.NeedInput;
+  WHILE (status = R.NeedInput) & (from.start < LEN(data)) & (p.failure.code = Ok) DO
+    from.count := Math.Min(LEN(data) - from.start, LEN(block));
+    ASSERT(Managed.CopyFrom(data, from, block, 0)); INC(from.start, from.count);
+    input.start := 0; input.count := from.count;
+    REPEAT
+      status := R.Next(p.reader, block, input, e); IF status = Ok THEN Accept(p, e) END
+    UNTIL (status # Ok) OR (p.failure.code # Ok)
+  END;
+  IF p.failure.code = Ok THEN
+    IF status = R.NeedInput THEN status := R.Finish(p.reader) END;
+    IF status # Ok THEN
+      R.GetError(p.reader, found); Fail(p, found.code, R.ReasonOf(found), found.offset, found.line, found.column);
+      IF (p.failure.why = S.Mismatch) OR (p.failure.why = S.MissingEnd) THEN
+        start := Get(p.nodes, p.open, NameAt); p.failure.about := Said(p, start, Get(p.nodes, p.open, NameSize));
+        p.failure.firstLine := Get(p.nodes, p.open, LineAt); p.failure.firstColumn := Get(p.nodes, p.open, ColumnAt)
+      END
+    END
+  END
+END ReadAll;
+
+(* The names of the open elements, for Finish. *)
+PROCEDURE PathOf(p: Parser): STRING;
+VAR path: STRING; n: INTEGER;
+BEGIN
+  n := p.open;
+  WHILE n > 0 DO
+    IF path # "" THEN path := "/" + path END; path := Said(p, Get(p.nodes, n, NameAt), Get(p.nodes, n, NameSize)) + path; n := Get(p.nodes, n, ParentAt)
+  END
+RETURN path
+END PathOf;
+
+(* err has its name already. doc changes only on Ok. *)
+PROCEDURE Run(data: BYTES; limits: Limits; VAR doc: Node; VAR err: Error): INTEGER;
+VAR p: Parser; e: R.Event; v: Node; none: BYTES; places: Gather;
+BEGIN
+  Refuse(err, Ok, S.NoReason);
+  IF LEN(data) > limits.bytes THEN Refuse(err, TooLarge, S.ManyBytes)
+  ELSE
+    p.failure := err; p.limits := limits; ASSERT(R.Reset(p.reader, limits) = R.Ok);
+    e.line := 1; e.column := 1; Append(p, DocumentNode, e, FALSE);
+    ReadAll(p, data);
+    IF p.failure.code = Ok THEN
+      Set(p.nodes, 0, EndAt, p.nodes.count); v.nodes := Emptied(p.nodes, TRUE);
+      IF p.declarations.count > 0 THEN PutDeclarations(p, p.names.root, places); none := Gathered(places); v.nodes := Take(v.nodes) + none END;
+      v.text := Gathered(p.names.text); doc := v
+    ELSE p.failure.path := PathOf(p); none := Emptied(p.nodes, FALSE) END;
+    none := Emptied(p.names.entries, FALSE); none := Emptied(p.declarations, FALSE); err := p.failure
+  END
+RETURN err.code
+END Run;
+(** Read a document from bytes as `ParseBytes` does, but with your own limits. Lower them for input from strangers. InvalidRange if
+    one of them is below 0 or over its highest value. `doc` changes only on Ok. `err` is always set. *)
+PROCEDURE ParseBytesWithin*(data: BYTES; limits: Limits; VAR doc: Node; VAR err: Error): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  err.name := "";
+  IF Fits(limits) THEN status := Run(data, limits, doc, err); err.path := ""
+  ELSE Refuse(err, InvalidRange, S.NoReason); status := InvalidRange END
+RETURN status
+END ParseBytesWithin;
+
+(** Read a document from the bytes of a file or a message, with the limits of `Defaults`. They can be UTF-8, UTF-16 with a byte
+    order mark, or US-ASCII, ISO-8859-1 or windows-1252 if the document declares it. `doc` changes only on Ok. `err` is always
+    set. *)
+PROCEDURE ParseBytes*(data: BYTES; VAR doc: Node; VAR err: Error): INTEGER;
+VAR limits: Limits;
+BEGIN Defaults(limits)
+RETURN ParseBytesWithin(data, limits, doc, err)
+END ParseBytes;
+
+(** Read a document from a text as `Parse` does, but with your own limits. InvalidRange if one of them is below 0 or over its
+    highest value. `doc` changes only on Ok. `err` is always set. *)
+PROCEDURE ParseWithin*(text: STRING; limits: Limits; VAR doc: Node; VAR err: Error): INTEGER;
+VAR own: Limits;
+BEGIN own := limits; own.ignoreEncoding := TRUE
+RETURN ParseBytesWithin(Encoded(text), own, doc, err)
+END ParseWithin;
+
+(** Read a document from a text, with the limits of `Defaults`. A STRING is already decoded, so the encoding that the document
+    declares does not matter. `doc` changes only on Ok. `err` is always set. *)
+PROCEDURE Parse*(text: STRING; VAR doc: Node; VAR err: Error): INTEGER;
+VAR limits: Limits;
+BEGIN Defaults(limits)
+RETURN ParseWithin(text, limits, doc, err)
+END Parse;
+END XML.

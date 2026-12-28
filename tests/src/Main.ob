@@ -1,0 +1,740 @@
+MODULE Main;
+(* Whole documents: what is found in them, what is refused and with which words, limits, encodings, and building. *)
+IMPORT XML, R := XML.Reader, Text, Bytes, Managed := Bytes.Managed, Files := IO.Files, IO, Process, Children := Process.Children;
+
+CONST
+  Feed = """
+    <?style sheet?>
+    <f:feed xmlns:f="urn:atom" xmlns="urn:other" xmlns:x="urn:x" version="1">
+      <!-- one --><title>wrong</title>
+      <f:entry x:id="7" id="8"><f:title>A<x:b>B</x:b><!-- no --><?no no?>C</f:title></f:entry>
+      <f:entry><g:title xmlns:g="urn:atom">D</g:title><none xmlns=""><deep/></none></f:entry>
+    </f:feed>
+    """;
+
+VAR kept: XML.Node;      (* parsed once, and never changed by a failure *)
+
+PROCEDURE Read(document: STRING; VAR doc: XML.Node);
+VAR err: XML.Error;
+BEGIN
+  ASSERT(XML.Parse(document, doc, err) = XML.Ok);
+  ASSERT((err.code = XML.Ok) & (err.offset = -1) & (err.line = 0) & (XML.Explain(err) = "no error"))
+END Read;
+
+(* The document is refused with this status and sentence, and kept stays as it was. *)
+PROCEDURE Refused(document: STRING; status: INTEGER; sentence: STRING);
+VAR err: XML.Error;
+BEGIN
+  ASSERT(XML.Parse(document, kept, err) = status);
+  ASSERT(err.code = status);
+  ASSERT(XML.Explain(err) = sentence);
+  ASSERT(XML.Text(kept) = "kept")
+END Refused;
+
+PROCEDURE Errors;
+VAR err: XML.Error;
+BEGIN
+  Refused("", XML.Truncated, "line 1, column 1: the document ends before its first element");
+  Refused("\n <!-- a -->", XML.Truncated, "line 2, column 12: the document ends before its first element");
+  Refused("a", XML.Syntax, "line 1, column 1: expected < and the first element");
+  Refused("<a/>\n b", XML.Syntax, "line 2, column 2: expected nothing more after the end of the first element");
+  Refused("<a/><b/>", XML.Syntax, "line 1, column 5: a document has only one outermost element");
+  Refused("</a>", XML.Syntax, "line 1, column 1: there is no open element to end here");
+  Refused("<a></a></a>", XML.Syntax, "line 1, column 8: there is no open element to end here");
+  Refused("<a>1 < 2</a>", XML.Syntax, "line 1, column 7: expected a name, or &lt; for a < that is text");
+  Refused("<a>\n<b>\u{e9}</c></a>", XML.Syntax, "line 2, column 5: expected </b> for the element at line 2, column 1");
+  Refused("<a>\r\n<b></b>", XML.Truncated, "line 2, column 8: the document ends before </a> for the element at line 1, column 1");
+  Refused("<a></ab>", XML.Syntax, "line 1, column 4: expected </a> for the element at line 1, column 1");
+  Refused("<a b='1'c='2'/>", XML.Syntax, "line 1, column 9: expected a space before the next attribute");
+  Refused("<a =''/>", XML.Syntax, "line 1, column 4: expected an attribute, > or />");
+  Refused("<a b/>", XML.Syntax, "line 1, column 5: expected = after the name of the attribute");
+  Refused("<a b=1/>", XML.Syntax, "line 1, column 6: expected a value in quotes");
+  Refused("<a/ >", XML.Syntax, "line 1, column 4: expected >");
+  Refused("<a></a b>", XML.Syntax, "line 1, column 8: expected >");
+  Refused("<a b='<'/>", XML.Syntax, "line 1, column 7: expected &lt; for a < in a value, or a closing quote before it");
+  Refused("<a b='1' b='2'/>", XML.Duplicate, "line 1, column 10: the element already has this attribute");
+  Refused("<a>R&D</a>", XML.Syntax, "line 1, column 5: expected &amp; for an & that is text");
+  Refused("<a>& </a>", XML.Syntax, "line 1, column 4: expected &amp; for an & that is text");
+  Refused("<a>&#;</a>", XML.Syntax, "line 1, column 4: expected a reference such as &#233; or &#xE9;");
+  Refused("<a>&#x;</a>", XML.Syntax, "line 1, column 4: expected a reference such as &#233; or &#xE9;");
+  Refused("<a>&#X41;</a>", XML.Syntax, "line 1, column 4: expected a reference such as &#233; or &#xE9;");
+  Refused("<a>&#xD800;</a>", XML.InvalidCharacter, "line 1, column 4: this reference stands for a character that XML does not allow");
+  Refused("<a>&#x99999999999999999999;</a>", XML.InvalidCharacter,
+          "line 1, column 4: this reference stands for a character that XML does not allow");
+  Refused("<a>&nbsp;</a>", XML.UnknownEntity,
+          "line 1, column 4: only &lt; &gt; &amp; &apos; &quot; and references by number are supported");
+  Refused("<a>&LT;</a>", XML.UnknownEntity,
+          "line 1, column 4: only &lt; &gt; &amp; &apos; &quot; and references by number are supported");
+  Refused("&lt;", XML.Syntax, "line 1, column 1: expected < and the first element");
+  Refused("<a>x\0y</a>", XML.InvalidCharacter, "line 1, column 5: XML does not allow this character");
+  Refused("<a>]]]></a>", XML.Syntax, "line 1, column 5: expected ]]&gt; for ]]> in a text");
+  Refused("<a><!-- a -- b --></a>", XML.Syntax, "line 1, column 11: a comment cannot contain -- or end with -");
+  Refused("<a><!-- a ---></a>", XML.Syntax, "line 1, column 11: a comment cannot contain -- or end with -");
+  Refused("<a><!- a --></a>", XML.Syntax, "line 1, column 4: expected <!-- for a comment or, inside an element, <![CDATA[");
+  Refused("<![CDATA[]]><a/>", XML.Syntax, "line 1, column 1: expected <!-- for a comment or, inside an element, <![CDATA[");
+  Refused("<a><![cdata[]]></a>", XML.Syntax, "line 1, column 4: expected <!-- for a comment or, inside an element, <![CDATA[");
+  Refused("<a>\n<!-- never\nclosed</a>", XML.Truncated, "line 2, column 1: the markup that starts here never ends");
+  Refused("<a><![CDATA[</a>", XML.Truncated, "line 1, column 4: the markup that starts here never ends");
+  Refused(" <?xml version='1.0'?><a/>", XML.Syntax, "line 1, column 2: <?xml is only allowed at the very start of the document");
+  Refused("<?XML version='1.0'?><a/>", XML.Syntax, "line 1, column 1: the name xml is reserved, in any case of letters");
+  Refused("<?xml version='1.0' standalone='maybe'?><a/>", XML.Syntax,
+          "line 1, column 1: expected a declaration such as <?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+  Refused("<a><?b+?></a>", XML.Syntax, "line 1, column 7: expected a space or ?> after the name of the instruction");
+  Refused("<!DOCTYPE a [<!ENTITY e SYSTEM 'file:///etc/passwd'>]><a>&e;</a>", XML.Doctype,
+          "line 1, column 13: a DOCTYPE with declarations in brackets is refused, because they could make a small document huge or read other files");
+  Refused("<a:b:c xmlns:a='u'/>", XML.InvalidNamespace, "line 1, column 1: this name can have at most one colon, between two names");
+  Refused("<a:1 xmlns:a='u'/>", XML.InvalidNamespace, "line 1, column 1: this name can have at most one colon, between two names");
+  Refused("<:a:b/>", XML.InvalidNamespace, "line 1, column 1: this name can have at most one colon, between two names");
+  Refused("<a :b=''/>", XML.InvalidNamespace, "line 1, column 4: this name can have at most one colon, between two names");
+  Refused("<a><?b:c?></a>", XML.InvalidNamespace, "line 1, column 4: this name can have at most one colon, between two names");
+  Refused("<a><b:c/></a>", XML.InvalidNamespace, "line 1, column 4: the prefix b is not declared with an xmlns attribute");
+  Refused("<a><b xmlns:p='u'/><c p:d=''/></a>", XML.InvalidNamespace,
+          "line 1, column 23: the prefix p is not declared with an xmlns attribute");
+  Refused("<a xmlns:p=''/>", XML.InvalidNamespace, "line 1, column 4: a prefix cannot be declared with an empty namespace");
+  Refused("<a xmlns:xmlns='u'/>", XML.InvalidNamespace, "line 1, column 4: the prefixes xml and xmlns and their namespaces are reserved");
+  Refused("<a xmlns:xml='u'/>", XML.InvalidNamespace, "line 1, column 4: the prefixes xml and xmlns and their namespaces are reserved");
+  Refused("<a xmlns='http://www.w3.org/2000/xmlns/'/>", XML.InvalidNamespace,
+          "line 1, column 4: the prefixes xml and xmlns and their namespaces are reserved");
+  Refused("<a xmlns:b='http://www.w3.org/XML/1998/namespace'/>", XML.InvalidNamespace,
+          "line 1, column 4: the prefixes xml and xmlns and their namespaces are reserved");
+  Refused("<xmlns:a/>", XML.InvalidNamespace, "line 1, column 1: the prefixes xml and xmlns and their namespaces are reserved");
+  Refused("<a xmlns:p='u' xmlns:q='&#117;' p:b='1' q:b='2'/>", XML.Duplicate,
+          "line 1, column 41: the element already has this attribute, with another prefix for the same namespace");
+  ASSERT((XML.Parse("<a>\u{e9}<b</a>", kept, err) = XML.Syntax) & (err.offset = 7) & (err.line = 1) & (err.column = 7))
+END Errors;
+
+(* An end mark of other markup is no part of ]]> *)
+PROCEDURE Marks;
+VAR doc: XML.Node;
+BEGIN
+  Read("<a>]<?b?>]><!---->]><![CDATA[x]]]]>]>]]&gt;></a>", doc); ASSERT(XML.Text(doc) = "]]>]>x]]]>]]>>");
+  Read("<a><!--b-->></a>", doc); ASSERT(XML.Text(doc) = ">");
+  Read("<a>]]<![CDATA[>]]></a>", doc); ASSERT(XML.Text(doc) = "]]>");
+  Read("<a><![CDATA[<b>&amp;</b>]]></a>", doc); ASSERT(XML.Text(doc) = "<b>&amp;</b>")
+END Marks;
+
+PROCEDURE Lines;
+VAR doc, a: XML.Node; s: STRING; i: INTEGER;
+BEGIN
+  Read("<a b='1\r\n2\r3\n4\t5&#13;&#10;&#9;6'>1\r\n2\r3\n4&#13;</a>", doc);
+  ASSERT((XML.GetText(doc, "a", s) = XML.Ok) & (s = "1\n2\n3\n4\r"));
+  ASSERT((XML.Find(doc, "a", a) = XML.Ok) & (XML.GetAttribute(a, "b", s) = XML.Ok) & (s = "1 2 3 4 5\r\n\t6"));
+  Read("<a>\r\n\r\n\u{1f600}\u{e9}<b/>\r<c/>\n\r<d/></a>", doc);
+  ASSERT((XML.Find(doc, "a/b", a) = XML.Ok) & (XML.Line(a) = 3) & (XML.Column(a) = 3));
+  ASSERT((XML.Find(doc, "a/c", a) = XML.Ok) & (XML.Line(a) = 4) & (XML.Column(a) = 1));
+  ASSERT((XML.Find(doc, "a/d", a) = XML.Ok) & (XML.Line(a) = 6) & (XML.Column(a) = 1));
+  i := 0; ASSERT((XML.Find(doc, "a", a) = XML.Ok) & XML.Next(a, i, a) & (XML.Line(a) = 1) & (XML.Column(a) = 4))
+END Lines;
+
+PROCEDURE Is(doc: XML.Node; path, text: STRING): BOOLEAN;
+VAR s: STRING;
+RETURN (XML.GetText(doc, path, s) = XML.Ok) & (s = text)
+END Is;
+
+PROCEDURE Finding;
+VAR doc, feed, x, y: XML.Node; s: STRING; i, n: INTEGER;
+BEGIN
+  Read(Feed, doc);
+  (* as written *)
+  ASSERT(Is(doc, "f:feed/title", "wrong") & Is(doc, "f:feed/f:entry/f:title", "ABC") & Is(doc, "f:feed/f:entry/g:title", "D"));
+  (* by namespace, whatever the prefix *)
+  ASSERT(Is(doc, "{urn:atom}feed/{urn:atom}entry/{urn:atom}title", "ABC") & Is(doc, "{urn:atom}feed/{urn:other}title", "wrong"));
+  ASSERT(Is(doc, "{*}feed/{*}title", "wrong") & Is(doc, "*/*/*", "ABC") & Is(doc, "*/{urn:atom}*", "ABC"));
+  ASSERT(XML.Find(doc, "f:feed/f:entry/{}none/{}deep", x) = XML.Ok);
+  ASSERT((XML.Name(x) = "deep") & (XML.Namespace(x) = "") & (XML.Line(x) = 5));
+  ASSERT(XML.Find(doc, "f:feed/f:entry/{urn:other}none", x) = XML.Missing);
+  ASSERT(XML.Find(doc, "{}feed", x) = XML.Missing);
+  ASSERT((XML.Find(doc, "feed", x) = XML.Missing) & (XML.Name(x) = "deep"));
+
+  s := "default"; ASSERT((XML.GetText(doc, "f:feed/f:no", s) = XML.Missing) & (s = "default"));
+  ASSERT((XML.GetText(doc, "f:feed//title", s) = XML.InvalidName) & (s = "default"));
+  ASSERT(XML.Find(doc, "/f:feed", x) = XML.InvalidName); ASSERT(XML.Find(doc, "f:feed/", x) = XML.InvalidName);
+  ASSERT(XML.Find(doc, "{urn:atom", x) = XML.InvalidName); ASSERT(XML.Find(doc, "{urn:atom}f:feed", x) = XML.InvalidName);
+  ASSERT(XML.Find(doc, "a b", x) = XML.InvalidName); ASSERT(XML.Find(doc, "a:", x) = XML.InvalidName);
+  ASSERT(XML.Find(doc, "a:b:c", x) = XML.InvalidName); ASSERT(XML.Find(doc, "{u}", x) = XML.InvalidName);
+  ASSERT(XML.Find(doc, "a:1", x) = XML.InvalidName); ASSERT(XML.Find(doc, "**", x) = XML.InvalidName);
+  ASSERT((XML.Find(doc, "", x) = XML.Ok) & (XML.Kind(x) = XML.DocumentNode));
+
+  ASSERT((XML.Find(doc, "*", feed) = XML.Ok) & (XML.Name(feed) = "f:feed") & (XML.LocalName(feed) = "feed") & (XML.Namespace(feed) = "urn:atom"));
+  ASSERT(~XML.Parent(doc, x)); ASSERT(XML.Parent(feed, x) & (XML.Kind(x) = XML.DocumentNode));
+
+  (* every match, also when the first parent has none *)
+  i := 0; n := 0;
+  WHILE XML.NextElement(doc, "{urn:atom}feed/{urn:atom}entry/{urn:atom}title", i, x) DO
+    INC(n); ASSERT(XML.Parent(x, y) & (XML.Name(y) = "f:entry"))
+  END;
+  ASSERT(n = 2);
+  ASSERT(~XML.NextElement(doc, "{urn:atom}feed/{urn:atom}entry/{urn:atom}title", i, x) & (XML.Text(x) = "D"));
+  i := 0; n := 0; WHILE XML.NextElement(feed, "*", i, x) DO INC(n) END; ASSERT(n = 3);
+  i := 0; ASSERT(XML.NextElement(feed, "f:entry/g:title", i, x) & (XML.Text(x) = "D"));
+  i := 0; n := 0; WHILE XML.NextInside(doc, "{*}title", i, x) DO INC(n) END; ASSERT(n = 3);
+  i := 0; n := 0; WHILE XML.NextInside(feed, "*", i, x) DO INC(n) END; ASSERT(n = 8);
+  i := 0; ASSERT(XML.NextInside(feed, "deep", i, x) & ~XML.NextInside(x, "deep", i, y));
+  i := -1; ASSERT(~XML.Next(feed, i, x) & ~XML.NextInside(feed, "*", i, x) & (i = -1));
+  i := 9999; ASSERT(~XML.Next(feed, i, x) & ~XML.NextElement(feed, "*", i, x) & (i = 9999))
+END Finding;
+
+PROCEDURE Attributes;
+VAR doc, e, x: XML.Node; a: XML.Attribute; s: STRING; i: INTEGER;
+BEGIN
+  Read(Feed, doc); ASSERT(XML.Find(doc, "f:feed/f:entry", e) = XML.Ok); s := "none";
+  ASSERT((XML.GetAttribute(e, "ID", s) = XML.Missing) & (s = "none"));
+  ASSERT((XML.GetAttribute(e, "i d", s) = XML.InvalidName) & (s = "none"));
+  ASSERT((XML.GetAttribute(e, "a/b", s) = XML.InvalidName) & (s = "none"));
+  ASSERT((XML.GetAttribute(e, "id", s) = XML.Ok) & (s = "8")); ASSERT((XML.GetAttribute(e, "x:id", s) = XML.Ok) & (s = "7"));
+  ASSERT((XML.GetAttribute(e, "{urn:x}id", s) = XML.Ok) & (s = "7")); ASSERT((XML.GetAttribute(e, "{}id", s) = XML.Ok) & (s = "8"));
+  ASSERT((XML.GetAttribute(e, "{*}id", s) = XML.Ok) & (s = "7")); ASSERT(XML.GetAttribute(e, "{urn:other}id", s) = XML.Missing);
+  ASSERT(XML.GetAttribute(doc, "id", s) = XML.Missing);
+  i := 0; ASSERT(XML.Next(e, i, x) & (XML.Name(x) = "f:title"));
+  i := 0;
+  ASSERT(XML.NextAttribute(e, i, a) & (a.name = "x:id") & (a.localName = "id") & (a.namespace = "urn:x") & (a.value = "7"));
+  ASSERT((a.line = 4) & (a.column = 12));
+  ASSERT(XML.NextAttribute(e, i, a) & (a.name = "id") & (a.localName = "id") & (a.namespace = "") & (a.value = "8"));
+  ASSERT(~XML.NextAttribute(e, i, a) & (a.name = "id") & (i = 2));
+  ASSERT(XML.Find(doc, "f:feed", e) = XML.Ok); i := 0;
+  ASSERT(XML.NextAttribute(e, i, a) & (a.name = "xmlns:f") & (a.localName = "f") & (a.namespace = XML.XMLNSNamespace) & (a.value = "urn:atom"));
+  ASSERT(XML.NextAttribute(e, i, a) & (a.name = "xmlns") & (a.localName = "xmlns") & (a.namespace = XML.XMLNSNamespace));
+
+  ASSERT(XML.Find(doc, "f:feed/f:entry/{}none/deep", e) = XML.Ok); s := "none";
+  ASSERT((XML.GetNamespace(e, "x", s) = XML.Ok) & (s = "urn:x")); ASSERT((XML.GetNamespace(e, "f", s) = XML.Ok) & (s = "urn:atom"));
+  ASSERT((XML.GetNamespace(e, "", s) = XML.Missing) & (s = "urn:atom")); ASSERT(XML.GetNamespace(e, "g", s) = XML.Missing);
+  ASSERT((XML.GetNamespace(e, "xml", s) = XML.Ok) & (s = XML.XMLNamespace));
+  ASSERT(XML.Find(doc, "f:feed", e) = XML.Ok); ASSERT((XML.GetNamespace(e, "", s) = XML.Ok) & (s = "urn:other"));
+  Read("<a xml:lang='en' xmlns:p='1'><b xmlns:p='2'><p:c/></b><p:c/></a>", doc);
+  ASSERT((XML.Find(doc, "a", e) = XML.Ok) & (XML.GetAttribute(e, "{http://www.w3.org/XML/1998/namespace}lang", s) = XML.Ok) & (s = "en"));
+  ASSERT((XML.Find(doc, "a/b/{2}c", e) = XML.Ok) & (XML.Find(doc, "a/{1}c", e) = XML.Ok))
+END Attributes;
+
+PROCEDURE Walking;
+VAR doc, title, x: XML.Node; i: INTEGER;
+BEGIN
+  Read(Feed, doc); i := 0;
+  ASSERT(XML.Next(doc, i, x) & (XML.Kind(x) = XML.InstructionNode) & (XML.Name(x) = "style") & (XML.Text(x) = "sheet") & (XML.Line(x) = 1));
+  ASSERT(XML.Next(doc, i, x) & (XML.Kind(x) = XML.ElementNode)); ASSERT(~XML.Next(doc, i, x) & (XML.Kind(x) = XML.ElementNode));
+  ASSERT(XML.Find(doc, "f:feed/f:entry/f:title", title) = XML.Ok); i := 0;
+  ASSERT(XML.Next(title, i, x) & (XML.Kind(x) = XML.TextNode) & (XML.Text(x) = "A") & (XML.Name(x) = ""));
+  ASSERT(XML.Next(title, i, x) & (XML.Kind(x) = XML.ElementNode) & (XML.Text(x) = "B"));
+  ASSERT(XML.Next(title, i, x) & (XML.Kind(x) = XML.CommentNode) & (XML.Text(x) = " no "));
+  ASSERT(XML.Next(title, i, x) & (XML.Kind(x) = XML.InstructionNode));
+  ASSERT(XML.Next(title, i, x) & (XML.Kind(x) = XML.TextNode) & (XML.Text(x) = "C")); ASSERT(~XML.Next(title, i, x));
+  ASSERT((XML.Column(x) = 70) & XML.Parent(x, x) & (XML.Name(x) = "f:title"))
+END Walking;
+
+PROCEDURE Nothing;
+VAR none, x: XML.Node; a: XML.Attribute; s: STRING; i: INTEGER;
+BEGIN
+  ASSERT((XML.Kind(none) = XML.None) & (XML.Name(none) = "") & (XML.LocalName(none) = "") & (XML.Namespace(none) = "") & (XML.Text(none) = ""));
+  ASSERT((XML.Line(none) = 0) & (XML.Column(none) = 0) & ~XML.Parent(none, x) & ~XML.Next(none, i, x) & ~XML.NextElement(none, "a", i, x));
+  ASSERT(~XML.NextInside(none, "a", i, x) & ~XML.NextAttribute(none, i, a) & (XML.Find(none, "a", x) = XML.Missing) & (XML.Find(none, "", x) = XML.Missing));
+  ASSERT((XML.GetText(none, "", s) = XML.Missing) & (XML.GetAttribute(none, "a", s) = XML.Missing) & (XML.GetNamespace(none, "a", s) = XML.Missing))
+END Nothing;
+
+PROCEDURE Repeated(s: STRING; count: INTEGER): STRING;
+VAR all: STRING;
+BEGIN ASSERT(Text.Repeat(s, count, all))
+RETURN all
+END Repeated;
+
+PROCEDURE Within(document: STRING; limits: XML.Limits; status, column: INTEGER; sentence: STRING);
+VAR doc: XML.Node; err: XML.Error;
+BEGIN
+  ASSERT(XML.ParseWithin(document, limits, doc, err) = status);
+  ASSERT(err.column = column);
+  ASSERT((sentence = "") OR Text.EndsWith(XML.Explain(err), sentence)); ASSERT((status = XML.Ok) = (XML.Kind(doc) = XML.DocumentNode))
+END Within;
+
+PROCEDURE Limits;
+VAR limits: XML.Limits; i: INTEGER; many: STRING;
+BEGIN
+  XML.Defaults(limits); limits.bytes := 8;
+  Within("<a>\u{e9}</a>", limits, XML.TooLarge, 0, "the input is larger than the limit"); limits.bytes := 9; Within("<a>\u{e9}</a>", limits, XML.Ok, 0, "");
+  XML.Defaults(limits); limits.nodes := 3;
+  Within("<a b=''>c</a>", limits, XML.Ok, 0, ""); limits.nodes := 2;
+  Within("<a b=''>c</a>", limits, XML.TooLarge, 9, "there are more elements, attributes and texts than the limit");
+  limits.nodes := 0; Within("<a/>", limits, XML.TooLarge, 1, "than the limit");
+  XML.Defaults(limits);
+  Within(Repeated("<a>", 256) + Repeated("</a>", 256), limits, XML.Ok, 0, "");
+  Within(Repeated("<a>", 257) + Repeated("</a>", 257), limits, XML.TooLarge, 769, "the elements are nested deeper than the limit");
+  limits.depth := 1000; Within(Repeated("<a>", 1000) + Repeated("</a>", 1000), limits, XML.Ok, 0, "");
+  limits.depth := 0; Within("<a/>", limits, XML.TooLarge, 1, "");
+  XML.Defaults(limits); limits.attributes := 2;
+  Within("<a b='' c=''/>", limits, XML.Ok, 0, ""); Within("<a b='' c='' d=''/>", limits, XML.TooLarge, 14, "the element has more attributes than the limit");
+  limits.attributes := 0; Within("<a/>", limits, XML.Ok, 0, ""); Within("<a b=''/>", limits, XML.TooLarge, 4, "");
+  XML.Defaults(limits); limits.attributes := 1024;
+  FOR i := 1 TO 1024 DO many := many + (" a" + Text.FromInt(i) + "=''") END;
+  Within("<a" + many + "/>", limits, XML.Ok, 0, "");
+  Within("<" + Repeated("\u{e9}", 512) + "/>", limits, XML.Ok, 0, "");
+  Within("<" + Repeated("\u{e9}", 512) + "a/>", limits, XML.TooLarge, 1, "the name is longer than 1024 bytes");
+  XML.Defaults(limits); Within("<a xmlns='" + Repeated("u", 256) + "'/>", limits, XML.Ok, 0, ""); Within("<a xmlns='" + Repeated("u", 257) + "'/>", limits, XML.TooLarge, 4, "");
+  limits.namespace := 1024;
+  Within("<a xmlns='" + Repeated("\u{e9}", 512) + "'/>", limits, XML.Ok, 0, "");
+  Within("<a xmlns='" + Repeated("\u{e9}", 512) + "a'/>", limits, XML.TooLarge, 4, "the namespace is longer than the limit");
+  Within("<a xmlns='" + Repeated("u", 1019) + "&amp;'/>", limits, XML.Ok, 0, ""); Within("<a xmlns='" + Repeated("u", 1020) + "&amp;'/>", limits, XML.TooLarge, 4, "");
+  Within("<a xmlns='" + Repeated("\"", 170) + "uuuu'/>", limits, XML.Ok, 0, ""); Within("<a xmlns='" + Repeated("\"", 170) + "uuuuu'/>", limits, XML.TooLarge, 4, "");
+  Within("<a xmlns='" + Repeated("&lt;&gt;&#9;&#10;&#13;", 40) + Repeated("u", 144) + "'/>", limits, XML.Ok, 0, "");
+  Within("<a xmlns='" + Repeated("&lt;&gt;&#9;&#10;&#13;", 40) + Repeated("u", 145) + "'/>", limits, XML.TooLarge, 4, ""); limits.namespace := 1025;
+  Within("<a xmlns='" + Repeated("&lt;&gt;&#9;&#10;&#13;", 40) + Repeated("u", 145) + "'/>", limits, XML.Ok, 0, ""); limits.namespace := 0;
+  Within("<a xmlns=''/>", limits, XML.Ok, 0, ""); Within("<a xmlns='u'/>", limits, XML.TooLarge, 4, ""); XML.Defaults(limits);
+  Within(Repeated("<" + Repeated("a", 1024) + ">", 32) + "<b/>", limits, XML.TooLarge, 32833, "are too long");
+  Within(Repeated("<" + Repeated("a", 1024) + ">", 32), limits, XML.Truncated, 32833, "");
+  Within("<?xml" + Repeated(" ", 5000) + "version='1.0'?><a/>", limits, XML.Ok, 0, "");
+  Within("<?xml version='1." + Repeated("0", 1100) + "'?><a/>", limits, XML.TooLarge, 1, "the XML declaration is too long");
+
+  XML.Defaults(limits); limits.bytes := -1; Within("<a/>", limits, XML.InvalidRange, 0, "an argument is outside its range");
+  limits.bytes := XML.MaxBytes + 1; Within("<a/>", limits, XML.InvalidRange, 0, "");
+  XML.Defaults(limits); limits.nodes := -1; Within("<a/>", limits, XML.InvalidRange, 0, ""); limits.nodes := XML.MaxBytes * 8; Within("<a/>", limits, XML.Ok, 0, "");
+  XML.Defaults(limits); limits.depth := -1; Within("<a/>", limits, XML.InvalidRange, 0, ""); limits.depth := XML.MaxDepth + 1; Within("<a/>", limits, XML.InvalidRange, 0, "");
+  XML.Defaults(limits); limits.attributes := -1; Within("<a/>", limits, XML.InvalidRange, 0, "");
+  limits.attributes := XML.MaxAttributes + 1; Within("<a/>", limits, XML.InvalidRange, 0, "");
+  XML.Defaults(limits); limits.namespace := -1; Within("<a/>", limits, XML.InvalidRange, 0, "")
+END Limits;
+
+PROCEDURE Doctypes;
+VAR limits: XML.Limits;
+BEGIN
+  XML.Defaults(limits);
+  Within("<!DOCTYPE a><a/>", limits, XML.Ok, 0, "");
+  Within("<?xml version='1.0'?><!-- --><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\"\n 'http://www.w3.org/svg11.dtd' ><svg/>", limits, XML.Ok, 0, "");
+  Within("<!DOCTYPE a SYSTEM '<&\">'><a/>", limits, XML.Ok, 0, "");
+  Within("<!DOCTYPE a []><a/>", limits, XML.Doctype, 13, "a DOCTYPE with declarations in brackets is refused, because they could make a small document huge or read other files");
+  Within("<!DOCTYPE a SYSTEM 'b' [<!ENTITY c 'd'>]><a/>", limits, XML.Doctype, 24, "other files");
+  Within("<!DOCTYPE a><!DOCTYPE a><a/>", limits, XML.Syntax, 13, "a DOCTYPE is only allowed once, before the first element");
+  Within("<a><!DOCTYPE a></a>", limits, XML.Syntax, 4, "a DOCTYPE is only allowed once, before the first element");
+  Within("<!DOCTYPE a SYSTEM 'b'><a>&c;</a>", limits, XML.UnknownEntity, 27, "an entity that only the DTD can define, and the DTD is not read: write the character itself or its number, such as &#160;");
+  Within("<!DOCTYPE a:b:c><a/>", limits, XML.InvalidNamespace, 1, "between two names");
+  Within("<!DOCTYPEa><a/>", limits, XML.Syntax, 10, "this DOCTYPE is not written correctly");
+  Within("<!DOCTYPE a SYSTEM><a/>", limits, XML.Syntax, 19, ""); Within("<!DOCTYPE a PUBLIC 'b'><a/>", limits, XML.Syntax, 23, "");
+  Within("<!DOCTYPE a PUBLIC 'b''c'><a/>", limits, XML.Syntax, 23, ""); Within("<!DOCTYPE a PUBLIC '&' 'c'><a/>", limits, XML.Syntax, 21, "");
+  Within("<!DOCTYPE a SYSTEM'b'><a/>", limits, XML.Syntax, 19, ""); Within("<!DOCTYPE a SYSTEM 'b' SYSTEM 'c'><a/>", limits, XML.Syntax, 24, "");
+  limits.doctype := FALSE; Within("<!DOCTYPE a><a/>", limits, XML.Doctype, 1, "a DOCTYPE is not allowed here");
+  Within("<!-- --><!DOCTYPE a [<!ENTITY b 'c'>]><a/>", limits, XML.Doctype, 9, "a DOCTYPE is not allowed here"); limits.doctype := TRUE;
+  Within("<!DOCTYPE a PUBLOC 'b' 'c'><a/>", limits, XML.Syntax, 17, "")
+END Doctypes;
+
+(* ---- Encodings ---- *)
+
+(* In UTF-16 with this byte order mark, or without one. *)
+PROCEDURE Wide(s: STRING; big, mark: BOOLEAN): BYTES;
+VAR all: BYTES; i, c: INTEGER;
+
+  PROCEDURE Unit(u: INTEGER);
+  VAR two: ARRAY 2 OF BYTE;
+  BEGIN
+    IF big THEN two[0] := u DIV 256; two[1] := u MOD 256 ELSE two[0] := u MOD 256; two[1] := u DIV 256 END;
+    all := all + BYTES(two)
+  END Unit;
+
+BEGIN
+  IF mark THEN Unit(0FEFFH) END;
+  FOR i := 0 TO LEN(s) - 1 DO
+    c := ORD(s[i]);
+    IF c < 10000H THEN Unit(c) ELSE Unit(0D800H + (c - 10000H) DIV 400H); Unit(0DC00H + c MOD 400H) END
+  END
+RETURN all
+END Wide;
+
+PROCEDURE FromBytes(data: BYTES; status, offset: INTEGER; sentence: STRING);
+VAR doc: XML.Node; err: XML.Error;
+BEGIN
+  ASSERT(XML.ParseBytes(data, doc, err) = status);
+  ASSERT(err.offset = offset);
+  IF status = XML.Ok THEN ASSERT(XML.Text(doc) = sentence) ELSE ASSERT(Text.EndsWith(XML.Explain(err), sentence)) END
+END FromBytes;
+
+PROCEDURE Raw(hex: STRING): BYTES;
+VAR one: ARRAY 1 OF BYTE; all, tail: BYTES; i, value, at: INTEGER; digits: STRING;
+BEGIN
+  FOR i := 0 TO LEN(hex) DIV 2 - 1 DO
+    ASSERT(Text.Substr(hex, 2 * i, 2, digits)); ASSERT(Text.ParseIntBase(digits, 16, value, at) = 0); one[0] := value;
+    ASSERT(Managed.Freeze(one, 1, tail) = Managed.Ok); all := all + tail
+  END
+RETURN all
+END Raw;
+
+PROCEDURE Encodings;
+CONST Tail = "?><a>\u{e9}\u{6f22}\u{1f600}\u{10ffff}</a>"; Start = "<?xml version='1.0' encoding="; Other = "the encoding must be UTF-8, UTF-16, ISO-8859-1 or windows-1252";
+      Wrong = "the document is not in the encoding that it declares"; Inside = "\u{e9}\u{6f22}\u{1f600}\u{10ffff}";
+VAR doc: XML.Node; err: XML.Error; limits: XML.Limits;
+BEGIN
+  FromBytes(Text.Encode(Start + "'UTF-8'" + Tail), XML.Ok, -1, Inside); FromBytes(Text.Encode(Start + "'utf8'" + Tail), XML.Ok, -1, Inside);
+  FromBytes(Text.Encode("\u{feff}" + Start + "\"Utf-8\"" + Tail), XML.Ok, -1, Inside);
+  FromBytes(Text.Encode("\u{feff}\u{feff}<a/>"), XML.Syntax, 3, "line 1, column 1: expected < and the first element");
+  FromBytes(Wide(Start + "'UTF-16'" + Tail, TRUE, TRUE), XML.Ok, -1, Inside); FromBytes(Wide(Start + "'utf-16'" + Tail, FALSE, TRUE), XML.Ok, -1, Inside);
+  FromBytes(Wide("<a>" + Inside + "</a>", TRUE, TRUE), XML.Ok, -1, Inside); FromBytes(Wide(Start + "'utf-16le'" + Tail, FALSE, TRUE), XML.Ok, -1, Inside);
+  FromBytes(Wide(Start + "'utf-16le'" + Tail, TRUE, TRUE), XML.Unsupported, 2, Wrong); FromBytes(Wide(Start + "'utf-16be'" + Tail, FALSE, TRUE), XML.Unsupported, 2, Wrong);
+  FromBytes(Wide(Start + "'UTF-8'" + Tail, TRUE, TRUE), XML.Unsupported, 2, Wrong); FromBytes(Text.Encode(Start + "'UTF-16'" + Tail), XML.Unsupported, 0, Wrong);
+  FromBytes(Text.Encode(Start + "'ISO-8859-2'?><a/>"), XML.Unsupported, 0, Other);
+  FromBytes(Text.Encode(Start + "'ISO-8859-15'?><a/>"), XML.Unsupported, 0, Other); FromBytes(Text.Encode(Start + "'azAZ09._-'?><a/>"), XML.Unsupported, 0, Other);
+  FromBytes(Text.Encode(Start + "'iso-8859-1'?><a>") + (Raw("e9809f") + Text.Encode("</a>")), XML.Ok, -1, "\u{e9}\u{80}\u{9f}");
+  FromBytes(Text.Encode(Start + "'Windows-1252'?><a>") + (Raw("e9809f") + Text.Encode("</a>")), XML.Ok, -1, "\u{e9}\u{20ac}\u{178}");
+  FromBytes(Text.Encode(Start + "'windows-1252'?><a>") + (Raw("e981") + Text.Encode("</a>")), XML.InvalidText, 49, "column 50: the bytes are not in the encoding of the document");
+  FromBytes(Text.Encode(Start + "'cp1252'?><") + (Raw("e9") + Text.Encode("/>")), XML.Ok, -1, "");
+  FromBytes(Text.Encode("\u{feff}" + Start + "'ISO-8859-1'?><a/>"), XML.Unsupported, 3, Wrong);
+  FromBytes(Text.Encode("\u{feff}" + Start + "'windows-1252'?><a/>"), XML.Unsupported, 3, Wrong);
+  FromBytes(Wide(Start + "'ISO-8859-1'?><a/>", TRUE, TRUE), XML.Unsupported, 2, Wrong);
+  FromBytes(Wide("<a/>", TRUE, FALSE), XML.Unsupported, 0, "UTF-16 is only supported with a byte order mark, and UTF-32 not at all");
+  FromBytes(Wide("<a/>", FALSE, FALSE), XML.Unsupported, 1, "and UTF-32 not at all");
+  FromBytes(Text.Encode(Start + "'US-ASCII'?><a>b</a>"), XML.Ok, -1, "b");
+  FromBytes(Text.Encode(Start + "'US-ASCII'" + Tail), XML.InvalidText, 44, "the document declares that it is ASCII, and this is not");
+  FromBytes(Text.Encode(Start + "'1a'?><a/>"), XML.Syntax, 0, "encoding=\"UTF-8\"?>");
+  FromBytes(Text.Encode(Start + "''?><a/>"), XML.Syntax, 0, "encoding=\"UTF-8\"?>");
+
+  (* what ill-formed text there is: a lone byte, overlong, a surrogate, too high, cut by another character or by the end *)
+  FromBytes(Raw("3c613e80"), XML.InvalidText, 3, "the bytes are not in the encoding of the document"); FromBytes(Raw("3c613ec080"), XML.InvalidText, 3, "");
+  FromBytes(Raw("3c613eeda080"), XML.InvalidText, 3, ""); FromBytes(Raw("3c613ef4908080"), XML.InvalidText, 3, "");
+  FromBytes(Raw("3c613ee6bc3c"), XML.InvalidText, 3, ""); FromBytes(Raw("3c613ee6bc"), XML.Truncated, 5, "");
+  FromBytes(Raw("3c612f3ee6"), XML.Truncated, 5, "line 1, column 5: the document ends inside a character");
+  FromBytes(Raw("feff003c0061003edc00"), XML.InvalidText, 8, ""); FromBytes(Raw("feff003c0061003ed8000061"), XML.InvalidText, 8, "");
+  FromBytes(Raw("feff003c0061003ed800"), XML.Truncated, 10, ""); FromBytes(Raw("feff003c0061002f003e00"), XML.Truncated, 11, "");
+  FromBytes(Wide("<a>]]></a>", FALSE, TRUE), XML.Syntax, 8, "line 1, column 4: expected ]]&gt; for ]]> in a text");
+
+  (* A STRING has no encoding any more. The same can be said of bytes. *)
+  ASSERT((XML.Parse(Start + "'ISO-8859-1'" + Tail, doc, err) = XML.Ok) & (XML.Text(doc) = Inside));
+  XML.Defaults(limits); limits.ignoreEncoding := TRUE;
+  ASSERT((XML.ParseBytesWithin(Text.Encode(Start + "'ISO-8859-1'" + Tail), limits, doc, err) = XML.Ok) & (XML.Text(doc) = Inside))
+END Encodings;
+
+(* Text and values across the pieces that the reader gives, for every length near the size of one. *)
+PROCEDURE Long;
+VAR doc, a: XML.Node; s, long: STRING; i: INTEGER;
+BEGIN
+  FOR i := 1018 TO 1026 DO
+    long := Repeated("x", i) + "\u{1f600}]]" + Repeated("\u{e9}", 2200);
+    Read("<a b='" + long + "'>" + long + "<!--" + long + "--><![CDATA[" + long + "]]><?c " + long + "??></a>", doc);
+    ASSERT((XML.Find(doc, "a", a) = XML.Ok) & (XML.GetAttribute(a, "b", s) = XML.Ok) & (s = long)); ASSERT(XML.Text(a) = long + long)
+  END
+END Long;
+
+(* ---- Building ---- *)
+
+PROCEDURE Gives(VAR b: XML.Builder; document: STRING);
+VAR text: STRING; err: XML.Error;
+BEGIN ASSERT(XML.Finish(b, text, err) = XML.Ok); ASSERT(text = document)
+END Gives;
+
+(* Finish gives status and leaves its variable alone, and the builder can be used again. *)
+PROCEDURE Fails(VAR b: XML.Builder; status: INTEGER);
+VAR text: STRING; err: XML.Error;
+BEGIN
+  text := "kept"; ASSERT(XML.Finish(b, text, err) = status);
+  ASSERT(text = "kept");
+  XML.Begin(b, "again"); XML.End(b); Gives(b, "<again/>")
+END Fails;
+
+PROCEDURE Building;
+VAR b: XML.Builder; doc, a: XML.Node; s: STRING; err: XML.Error;
+BEGIN
+  XML.AddDeclaration(b); XML.AddInstruction(b, "p", "q=\"<&>\" ?"); XML.AddComment(b, " <a> & - ");
+  XML.Begin(b, "x:a"); XML.PutAttribute(b, "xmlns:x", "urn:x"); XML.PutAttribute(b, "b", "\"'<>&\t\r\n\u{e9}");
+    XML.AddText(b, "]]"); XML.AddText(b, "> <b>\"'&amp;\r\n\t"); XML.PutText(b, "c", ""); XML.PutText(b, "d", "e"); XML.AddInstruction(b, "f", "");
+  XML.End(b); XML.AddComment(b, "");
+  Gives(b, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<?p q=\"<&>\" ??><!-- <a> & - --><x:a xmlns:x=\"urn:x\" b=\"&quot;'&lt;&gt;&amp;&#9;&#13;&#10;\u{e9}\">]]&gt; &lt;b&gt;\"'&amp;amp;&#13;\n\t<c/><d>e</d><?f?></x:a><!---->");
+  XML.Begin(b, "a"); XML.PutAttribute(b, "b", "\"'<>&\t\r\n\u{e9}"); XML.AddText(b, "\r\n<c/>]]>"); XML.End(b); ASSERT(XML.Finish(b, s, err) = XML.Ok);
+  Read(s, doc); ASSERT(XML.Text(doc) = "\r\n<c/>]]>"); ASSERT((XML.Find(doc, "a", a) = XML.Ok) & (XML.GetAttribute(a, "b", s) = XML.Ok) & (s = "\"'<>&\t\r\n\u{e9}"));
+
+  Fails(b, XML.InvalidState);                                                                      (* nothing *)
+  XML.AddComment(b, "a"); Fails(b, XML.InvalidState);
+  XML.Begin(b, "a"); Fails(b, XML.InvalidState);
+  XML.End(b); Fails(b, XML.InvalidState);
+  XML.Begin(b, "a"); XML.End(b); XML.End(b); Fails(b, XML.InvalidState);
+  XML.Begin(b, "a"); XML.End(b); XML.Begin(b, "b"); XML.End(b); Fails(b, XML.InvalidState);
+  XML.AddText(b, " "); XML.Begin(b, "a"); XML.End(b); Fails(b, XML.InvalidState);
+  XML.Begin(b, "a"); XML.End(b); XML.AddText(b, " "); Fails(b, XML.InvalidState);
+  XML.PutAttribute(b, "a", ""); Fails(b, XML.InvalidState);
+  XML.Begin(b, "a"); XML.AddText(b, ""); XML.PutAttribute(b, "b", ""); XML.End(b); Fails(b, XML.InvalidState);
+  XML.Begin(b, "a"); XML.PutText(b, "b", ""); XML.PutAttribute(b, "b", ""); XML.End(b); Fails(b, XML.InvalidState);
+  XML.AddComment(b, ""); XML.AddDeclaration(b); XML.Begin(b, "a"); XML.End(b); Fails(b, XML.InvalidState);
+
+  XML.Begin(b, "a onload='x'"); XML.End(b); Fails(b, XML.InvalidName);
+  XML.Begin(b, ""); XML.End(b); Fails(b, XML.InvalidName);
+  XML.Begin(b, "{u}a"); XML.End(b); Fails(b, XML.InvalidName);
+  XML.Begin(b, "*"); XML.End(b); Fails(b, XML.InvalidName);
+  XML.Begin(b, "a/b"); XML.End(b); Fails(b, XML.InvalidName);
+  XML.Begin(b, "a"); XML.PutAttribute(b, "b='' c", ""); XML.End(b); Fails(b, XML.InvalidName);
+  XML.AddInstruction(b, "XmL", ""); XML.Begin(b, "a"); XML.End(b); Fails(b, XML.InvalidName);
+  XML.AddInstruction(b, "a:b", ""); XML.Begin(b, "a"); XML.End(b); Fails(b, XML.InvalidName);
+
+  XML.Begin(b, "a"); XML.AddText(b, "b\0"); XML.End(b); Fails(b, XML.InvalidCharacter);
+  XML.Begin(b, "a"); XML.PutAttribute(b, "b", "\u{ffff}"); XML.End(b); Fails(b, XML.InvalidCharacter);
+  XML.Begin(b, "a"); XML.AddComment(b, "\u{b}"); XML.End(b); Fails(b, XML.InvalidCharacter);
+  XML.Begin(b, "a"); XML.AddInstruction(b, "b", "\u{1b}"); XML.End(b); Fails(b, XML.InvalidCharacter);
+  XML.Begin(b, "a"); XML.AddComment(b, "--><b/>"); XML.End(b); Fails(b, XML.InvalidValue);
+  XML.Begin(b, "a"); XML.AddComment(b, "b-"); XML.End(b); Fails(b, XML.InvalidValue);
+  XML.Begin(b, "a"); XML.AddComment(b, "\r"); XML.End(b); Fails(b, XML.InvalidValue);
+  XML.Begin(b, "a"); XML.AddInstruction(b, "b", "?><b/>"); XML.End(b); Fails(b, XML.InvalidValue);
+  XML.Begin(b, "a"); XML.AddInstruction(b, "b", " c"); XML.End(b); Fails(b, XML.InvalidValue);
+  XML.Begin(b, "a"); XML.AddInstruction(b, "b", "c\r"); XML.End(b); Fails(b, XML.InvalidValue);
+
+  XML.Begin(b, "a"); XML.PutAttribute(b, "b", "1"); XML.PutAttribute(b, "b", "2"); XML.End(b); Fails(b, XML.Duplicate);
+  XML.Begin(b, "a:b"); XML.End(b); Fails(b, XML.InvalidNamespace);
+  XML.Begin(b, "a"); XML.AddText(b, "\0"); XML.Begin(b, "1"); Fails(b, XML.InvalidCharacter);      (* the first one counts *)
+  XML.Begin(b, "1"); XML.Reset(b); Fails(b, XML.InvalidState)
+END Building;
+
+PROCEDURE Deep;
+VAR b: XML.Builder; i: INTEGER; s: STRING; err: XML.Error;
+BEGIN
+  FOR i := 1 TO XML.MaxDepth DO XML.Begin(b, "a") END; FOR i := 1 TO XML.MaxDepth DO XML.End(b) END; ASSERT(XML.Finish(b, s, err) = XML.Ok);
+  FOR i := 0 TO XML.MaxDepth DO XML.Begin(b, "a") END; FOR i := 0 TO XML.MaxDepth DO XML.End(b) END; Fails(b, XML.TooLarge)
+END Deep;
+
+(* One document by every call that writes, with that limit, or with none below 0. *)
+PROCEDURE Every(VAR b: XML.Builder; doc: XML.Node; limit: INTEGER);
+BEGIN
+  IF limit >= 0 THEN XML.Limit(b, limit) END;
+  XML.AddDeclaration(b); XML.Begin(b, "a"); XML.PutAttribute(b, "b", "\"\u{e9}"); XML.AddText(b, "<\u{1f600}"); XML.PutText(b, "c", "d"); XML.PutText(b, "c", "");
+  XML.AddComment(b, "e"); XML.AddInstruction(b, "f", "g"); XML.AddNode(b, doc); XML.Begin(b, "h"); XML.End(b); XML.End(b)
+END Every;
+
+(* A Builder with a limit takes a document of exactly that length, and names the call that goes beyond. *)
+PROCEDURE Limited;
+VAR b, other: XML.Builder; doc: XML.Node; err: XML.Error; s, whole: STRING; size, limit, last: INTEGER;
+BEGIN
+  Read("<!--i--><j k='l'/><?m n?>", doc); XML.Begin(b, "o"); XML.AddNode(b, doc); XML.End(b); ASSERT(XML.Finish(b, s, err) = XML.Ok);
+  Every(b, doc, -1); ASSERT(XML.Finish(b, whole, err) = XML.Ok); size := LEN(Text.Encode(whole)); last := 0;
+  FOR limit := 0 TO size + 1 DO
+    Every(b, doc, limit); s := "before";
+    IF limit >= size THEN ASSERT((XML.Finish(b, s, err) = XML.Ok) & (s = whole))
+    ELSE
+      ASSERT((XML.Finish(b, s, err) = XML.TooLarge) & (s = "before")); ASSERT((err.call >= last) & (err.call <= 12)); last := err.call;
+      ASSERT(Text.EndsWith(XML.Explain(err), "the document is longer than the limit of its Builder"))
+    END
+  END;
+  ASSERT(last = 12);
+  XML.Reset(b); XML.Limit(b, 4); XML.PutText(b, "a", ""); ASSERT(XML.Finish(b, s, err) = XML.Ok);   (* the limit stays, *)
+  XML.PutText(b, "ab", ""); ASSERT((XML.Finish(b, s, err) = XML.TooLarge) & (err.call = 1));
+  XML.PutText(b, "ab", ""); XML.Reset(b); XML.PutText(b, "ab", ""); ASSERT(XML.Finish(b, s, err) = XML.TooLarge);   (* after Reset too, *)
+  XML.Limit(b, 5); XML.PutText(b, "ab", ""); other := b; ASSERT((XML.Finish(b, s, err) = XML.Ok) & (s = "<ab/>"));
+  XML.Limit(other, 4); ASSERT(XML.Finish(other, s, err) = XML.TooLarge)   (* and holds for what is there *)
+END Limited;
+
+(* ---- Writing what was read ---- *)
+
+(* The first mistake of the calls: which one, where, and the sentence. *)
+PROCEDURE Mistake(VAR b: XML.Builder; code, call: INTEGER; path, sentence: STRING);
+VAR text: STRING; err: XML.Error;
+BEGIN
+  err.name := "old"; err.line := 7; text := "kept"; ASSERT(XML.Finish(b, text, err) = code);
+  ASSERT((text = "kept") & (err.code = code) & (err.call = call) & (err.path = path));
+  ASSERT((err.name = "") & (err.line = 0) & (err.offset = -1) & (err.firstLine = 0));
+  ASSERT(XML.Explain(err) = sentence)
+END Mistake;
+
+PROCEDURE Formatted(document, path, text: STRING);
+VAR doc, v: XML.Node;
+BEGIN
+  Read(document, doc); ASSERT(XML.Find(doc, path, v) = XML.Ok);
+  ASSERT(XML.Format(v) = text)
+END Formatted;
+
+PROCEDURE Writing;
+VAR doc, v, none: XML.Node; b: XML.Builder; i: INTEGER; s: STRING;
+BEGIN
+  Formatted("<?xml version='1.0'?><!DOCTYPE a><?p  q ?>\n<!-- c -->\r\n<a  b = '\"&apos;&#9;&#13;&lt;![CDATA[>'\n></a ><?e?>", "",
+            "<?p q ?>\n<!-- c -->\n<a b=\"&quot;'&#9;&#13;&lt;![CDATA[&gt;\"/>\n<?e?>");
+  Formatted("<a>1<b>2<c>3</c></b><b/>4<!--5--><?d?><![CDATA[<&]]>&#13;\"\t\n</a>", "", "<a>1<b>2<c>3</c></b><b/>4<!--5--><?d?>&lt;&amp;&#13;\"\t\n</a>");
+  Formatted("<a><b>2<c>3</c></b><b/></a>", "a/b", "<b>2<c>3</c></b>"); Formatted("<a>\u{e9}\u{1f600}</a>", "a", "<a>\u{e9}\u{1f600}</a>");
+  (* the namespaces of the elements around, each prefix as the nearest of them has it *)
+  Formatted("<a xmlns='u' xmlns:p='1' xmlns:q='2'><b xmlns:p='3' x='y'><c q:d=''/></b></a>", "a/b/c", "<c xmlns=\"u\" xmlns:q=\"2\" q:d=\"\"/>");
+  Formatted("<a xmlns='u' xmlns:p='1'><b xmlns='v' xmlns:p='3'/></a>", "a/b", "<b xmlns=\"v\" xmlns:p=\"3\"/>");
+  Formatted("<a xmlns='u'><b xmlns=''><c/></b></a>", "a/b/c", "<c/>");
+  (* a prefix that is only a word in a value or a text, and the nearest one of each name *)
+  Formatted("<a xmlns:x='1' xmlns:y='2' xmlns:z='3' xmlns:w14='4'><b t='x:date' u='(y )'>-z:c, w14</b></a>", "a/b",
+            "<b xmlns:x=\"1\" xmlns:y=\"2\" xmlns:z=\"3\" xmlns:w14=\"4\" t=\"x:date\" u=\"(y )\">-z:c, w14</b>");
+  Formatted("<a xmlns:x='1' xmlns:y='2'><b><c xmlns:x='5'>x</c>xy yx 1y</b></a>", "a/b", "<b xmlns:y=\"2\"><c xmlns:x=\"5\">x</c>xy yx 1y</b>");
+  Formatted("<a xmlns:x='1'><o xmlns:x='2'><o xmlns:x='3'/><b>x</b></o><x:c/></a>", "a/o/b", "<b xmlns:x=\"2\">x</b>");
+  Formatted("<a xmlns:x='1'><o xmlns:x='2'><o xmlns:x='3'/></o><b>x</b></a>", "a/b", "<b xmlns:x=\"1\">x</b>");
+  Formatted("<a xmlns:p='1'><b><p:c p:d='p'/><p:c>p</p:c></b></a>", "a/b", "<b xmlns:p=\"1\"><p:c p:d=\"p\"/><p:c>p</p:c></b>");
+  (* These two only look like declarations. *)
+  Formatted("<a xmlns:other='1'><b other:x='u' xmlnsx='v'><c/></b></a>", "a/b", "<b xmlns:other=\"1\" other:x=\"u\" xmlnsx=\"v\"><c/></b>");
+  Read("<a xmlns:other='1' other:x='u' xmlnsx='v'/>", doc); ASSERT((XML.GetNamespace(doc, "x", s) = XML.Missing) & (XML.Find(doc, "{}a", v) = XML.Ok)); ASSERT(XML.GetNamespace(v, "x", s) = XML.Missing);
+  ASSERT(XML.Format(none) = "");
+  Read("<a>1 &lt; 2<!--c--></a>", doc); ASSERT(XML.Find(doc, "a", v) = XML.Ok); i := 0;
+  ASSERT(XML.Next(v, i, v)); ASSERT(XML.Format(v) = "1 &lt; 2");
+
+  (* into a new document *)
+  Read("<a xmlns:p='u'><b p:i='1'>x</b><!--c--></a>", doc); ASSERT(XML.Find(doc, "a/b", v) = XML.Ok);
+  XML.AddDeclaration(b); XML.Begin(b, "n"); XML.AddNode(b, v); XML.AddText(b, "y"); XML.AddNode(b, doc); XML.End(b);
+  Gives(b, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<n><b xmlns:p=\"u\" p:i=\"1\">x</b>y<a xmlns:p=\"u\"><b p:i=\"1\">x</b><!--c--></a></n>");
+  XML.AddNode(b, v); Gives(b, "<b xmlns:p=\"u\" p:i=\"1\">x</b>");
+  XML.Begin(b, "n"); XML.PutAttribute(b, "xmlns", "w"); XML.AddNode(b, v); XML.End(b); Gives(b, "<n xmlns=\"w\"><b xmlns=\"\" xmlns:p=\"u\" p:i=\"1\">x</b></n>");
+  (* What the open elements declare is not repeated, unless it has another meaning there. *)
+  XML.Begin(b, "n"); XML.PutAttribute(b, "xmlns:p", "u"); XML.AddNode(b, v); XML.Begin(b, "m"); XML.PutAttribute(b, "xmlns:p", "v"); XML.PutAttribute(b, "xmlns", "d");
+  XML.AddNode(b, v); XML.End(b); XML.AddNode(b, v); XML.End(b);
+  Gives(b, "<n xmlns:p=\"u\"><b p:i=\"1\">x</b><m xmlns:p=\"v\" xmlns=\"d\"><b xmlns=\"\" xmlns:p=\"u\" p:i=\"1\">x</b></m><b p:i=\"1\">x</b></n>");
+  XML.AddNode(b, v); XML.AddNode(b, v); Mistake(b, XML.InvalidState, 2, "", "call 2: a document has only one outermost element");
+  XML.AddNode(b, none); Mistake(b, XML.InvalidState, 1, "", "call 1: nothing was read into this node");
+  i := 0; ASSERT(XML.Next(v, i, v)); XML.AddNode(b, v); Mistake(b, XML.InvalidState, 1, "", "call 1: text belongs inside an element");
+  Read(Repeated("<a>", 200) + Repeated("</a>", 200), doc);
+  FOR i := 1 TO 801 DO XML.Begin(b, "b") END; XML.AddNode(b, doc); FOR i := 1 TO 801 DO XML.End(b) END; Fails(b, XML.TooLarge)
+END Writing;
+
+PROCEDURE Mistakes;
+VAR b: XML.Builder;
+BEGIN
+  Mistake(b, XML.InvalidState, 1, "", "call 1: a document needs an element");
+  XML.Begin(b, "a"); XML.Begin(b, "x:b"); XML.PutAttribute(b, "c", ""); Mistake(b, XML.InvalidState, 4, "a/x:b", "call 4, in a/x:b: this element is not ended");
+  XML.Begin(b, "a"); XML.PutText(b, "b", "c"); XML.PutAttribute(b, "d", "e"); XML.End(b); XML.End(b);
+  Mistake(b, XML.InvalidState, 3, "a", "call 3, in a: an attribute belongs directly after Begin or another attribute");
+  XML.PutText(b, "a", "b"); XML.End(b); Mistake(b, XML.InvalidState, 2, "", "call 2: there is no open element to end here");
+  XML.PutText(b, "a", "b"); XML.AddText(b, "c"); Mistake(b, XML.InvalidState, 2, "", "call 2: text belongs inside an element");
+  XML.PutText(b, "a", "b"); XML.AddDeclaration(b); Mistake(b, XML.InvalidState, 2, "", "call 2: the declaration belongs before everything else");
+  XML.PutText(b, "Ada Lovelace", "name"); Mistake(b, XML.InvalidName, 1, "", "call 1: this is not a name, or it has more than one colon");
+  XML.Begin(b, "a"); XML.AddInstruction(b, "xMl", ""); Mistake(b, XML.InvalidName, 2, "a", "call 2, in a: the name xml is reserved, in any case of letters");
+  XML.Begin(b, "a"); XML.AddInstruction(b, "p:q", ""); Mistake(b, XML.InvalidName, 2, "a", "call 2, in a: this is not a name, or it has more than one colon");
+  XML.Begin(b, "a"); XML.AddInstruction(b, "p", " q"); Mistake(b, XML.InvalidValue, 2, "a", "call 2, in a: an instruction cannot hold ?> or a carriage return, or start with white space");
+  XML.Begin(b, "a"); XML.AddComment(b, "-"); Mistake(b, XML.InvalidValue, 2, "a", "call 2, in a: a comment cannot hold -- or a carriage return, or end with -");
+  XML.Begin(b, "a"); XML.AddText(b, "\0"); Mistake(b, XML.InvalidCharacter, 2, "a", "call 2, in a: XML does not allow this character");
+  (* what only the whole shows *)
+  XML.Begin(b, "a"); XML.PutText(b, "e", ""); XML.Begin(b, "b"); XML.PutAttribute(b, "c", "1"); XML.PutAttribute(b, "c", "2"); XML.End(b); XML.End(b);
+  Mistake(b, XML.Duplicate, 0, "a/b", "in a/b: the element already has this attribute");
+  XML.Begin(b, "a"); XML.PutText(b, "x:b", ""); XML.End(b); Mistake(b, XML.InvalidNamespace, 0, "a/x:b", "in a/x:b: the prefix x is not declared with an xmlns attribute")
+END Mistakes;
+
+(* ---- Files, defaults, and the reader itself ---- *)
+
+(* What is written grows as what was read: twice the names, prefixes and parts give twice the text. *)
+(* A whole document keeps each declaration where it was, and gets no other. These are written as Format writes, so nothing changes. *)
+PROCEDURE Kept(text: STRING);
+VAR doc: XML.Node;
+BEGIN Read(text, doc); ASSERT(XML.Format(doc) = text)
+END Kept;
+
+PROCEDURE KeepsDeclarations;
+VAR step, n, i: INTEGER; long, beside, inside, ends, many, uses: STRING;
+BEGIN
+  n := 50; long := Repeated("n", 250);
+  FOR step := 1 TO 3 DO
+    beside := ""; inside := ""; ends := ""; many := ""; uses := "";
+    FOR i := 1 TO n DO
+      beside := beside + ("<p:b xmlns:p=\"" + long + Text.FromInt(i) + "\"/>"); uses := uses + ("<p" + Text.FromInt(i) + ":b>p1</p" + Text.FromInt(i) + ":b>");
+      many := many + (" xmlns:p" + Text.FromInt(i) + "=\"" + long + "\""); inside := inside + ("<b xmlns=\"" + Text.FromInt(i) + "\" xmlns:p=\"" + long + "\">"); ends := ends + "</b>"
+    END;
+    Kept("<a>" + beside + "</a>"); Kept("<a" + many + ">" + uses + "</a>"); Kept("<a" + many + "/>"); Kept("<a>" + inside + "<c xmlns=\"\"/>" + ends + "</a>");
+    n := 2 * n
+  END
+END KeepsDeclarations;
+
+(* The worst for AddNode. Each part has 113 bytes and uses 53 prefixes of one letter, and gets 53 declarations of 267 bytes. *)
+PROCEDURE Worst;
+CONST Letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"; Most = 100000;
+VAR doc, item: XML.Node; b: XML.Builder; err: XML.Error; step, n, i, size: INTEGER; long, declared, words, text, s, one: STRING;
+BEGIN
+  n := 25; long := Repeated("n", 256);
+  FOR i := 0 TO 52 DO ASSERT(Text.Substr(Letters, i, 1, one)); declared := declared + (" xmlns:" + one + "='" + long + "'"); words := words + (one + " ") END;
+  FOR step := 1 TO 3 DO
+    text := "<a" + declared + ">" + Repeated("<b>" + words + "</b>", n) + "</a>"; Read(text, doc);
+    XML.Begin(b, "c"); i := 0; WHILE XML.NextElement(doc, "a/b", i, item) DO XML.AddNode(b, item) END; XML.End(b);
+    ASSERT(XML.Finish(b, s, err) = XML.Ok); size := n * 113; ASSERT((LEN(s) <= 127 * size) & (LEN(s) >= 120 * size)); n := 2 * n;
+    XML.Limit(b, Most); XML.Begin(b, "c"); i := 0; WHILE XML.NextElement(doc, "a/b", i, item) DO XML.AddNode(b, item) END; XML.End(b);
+    ASSERT((XML.Finish(b, s, err) = XML.TooLarge) & (err.call = 9) & (err.path = "c")); XML.Limit(b, XML.MaxBytes)
+  END
+END Worst;
+
+PROCEDURE Growth;
+VAR doc, item: XML.Node; b: XML.Builder; err: XML.Error; step, n, i, size: INTEGER; s, text, declared, long: STRING;
+BEGIN
+  n := 200;
+  FOR step := 1 TO 3 DO
+    declared := ""; text := ""; long := Repeated("n", 250);
+    FOR i := 1 TO n DO
+      IF i <= 250 THEN declared := declared + (" xmlns:p" + Text.FromInt(i) + "='" + long + "'") END; text := text + ("<b>&quot;" + "&gt;p</b>")
+    END;
+    text := "<a" + declared + ">" + text + "</a>"; Read(text, doc); size := LEN(text); ASSERT(LEN(XML.Format(doc)) <= 2 * size);
+    (* each item alone, and all of them in a new document *)
+    XML.Begin(b, "c"); i := 0;
+    WHILE XML.NextElement(doc, "a/b", i, item) DO XML.AddNode(b, item); ASSERT(LEN(XML.Format(item)) < 30) END;
+    XML.End(b); ASSERT(XML.Finish(b, s, err) = XML.Ok); ASSERT(LEN(s) <= 2 * size);
+    (* one long namespace that every item needs, declared around them *)
+    text := ""; FOR i := 1 TO n DO text := text + "<p:b/>" END; long := Repeated("u", 256); text := "<a xmlns:p='" + long + "'>" + text + "</a>"; Read(text, doc);
+    XML.Begin(b, "c"); XML.PutAttribute(b, "xmlns:p", long); i := 0; WHILE XML.NextElement(doc, "a/p:b", i, item) DO XML.AddNode(b, item) END;
+    XML.End(b); ASSERT(XML.Finish(b, s, err) = XML.Ok); ASSERT(LEN(s) <= 2 * LEN(text));
+    n := 2 * n
+  END;
+  (* the most: a quote in a value takes six bytes *)
+  Read("<a b='" + Repeated("\"", 1000) + "'/>", doc); ASSERT(LEN(XML.Format(doc)) = 6009)
+END Growth;
+
+PROCEDURE Loading;
+VAR doc: XML.Node; err: XML.Error; limits: XML.Limits; report: Files.Report; why: INTEGER;
+BEGIN
+  ASSERT(Files.WriteText("good.xml", "<a>\u{e9}</a>", report) = IO.Ok); ASSERT(Files.WriteText("bad\u{202e}.xml", "\n<a><b></a>", report) = IO.Ok);
+  ASSERT(XML.LoadFile("good.xml", doc, err) = XML.Ok); ASSERT((XML.Text(doc) = "\u{e9}") & (err.code = XML.Ok) & (err.name = "good.xml"));
+  ASSERT(XML.LoadFile("bad\u{202e}.xml", doc, err) = XML.Syntax); ASSERT((XML.Text(doc) = "\u{e9}") & (err.path = "") & (err.firstLine = 2) & (err.firstColumn = 4));
+  ASSERT(XML.Explain(err) = "bad?.xml, line 2, column 7: expected </b> for the element at line 2, column 4");
+  ASSERT(XML.LoadFile("none.xml", doc, err) = XML.FileMissing); ASSERT(XML.Explain(err) = "none.xml: there is no such file");
+  ASSERT(XML.LoadFile("no such.xml", doc, err) = XML.FileMissing); ASSERT(XML.Explain(err) = "no such.xml: there is no such file");
+  ASSERT(XML.LoadFile(".", doc, err) = XML.CannotRead); ASSERT(XML.Explain(err) = ".: it is a folder");
+  XML.Defaults(limits); limits.bytes := 8; ASSERT(XML.LoadFileWithin("good.xml", limits, doc, err) = XML.TooLarge);
+  ASSERT(XML.Explain(err) = "good.xml: the input is larger than the limit"); limits.bytes := 9; ASSERT(XML.LoadFileWithin("good.xml", limits, doc, err) = XML.Ok);
+  limits.depth := -1; ASSERT(XML.LoadFileWithin("good.xml", limits, doc, err) = XML.InvalidRange); ASSERT(err.name = "good.xml");
+  ASSERT(XML.Parse("<a", doc, err) = XML.Truncated); ASSERT((err.name = "") & (err.path = ""));
+  ASSERT(Files.Remove("good.xml", why) = IO.Ok); ASSERT(Files.Remove("bad\u{202e}.xml", why) = IO.Ok)
+END Loading;
+
+PROCEDURE Defaulted;
+VAR doc, a: XML.Node;
+BEGIN
+  Read("<a b='1' c=''><d/>e</a>", doc); ASSERT(XML.Find(doc, "a", a) = XML.Ok);
+  ASSERT((XML.TextOr(doc, "a", "z") = "e") & (XML.TextOr(a, "d", "z") = "") & (XML.TextOr(a, "f", "z") = "z") & (XML.TextOr(a, "", "z") = "e") & (XML.TextOr(a, "d/f", "z") = "z"));
+  ASSERT((XML.AttributeOr(a, "b", "z") = "1") & (XML.AttributeOr(a, "c", "z") = "") & (XML.AttributeOr(a, "d", "z") = "z"));
+  ASSERT((XML.AttributeOr(a, "x:b", "z") = "z") & (XML.AttributeOr(doc, "b", "z") = "z"))
+END Defaulted;
+
+(* This program starts itself for a call with a wrong path, which must end it with status 1 and name that line of src/XML/Access.ob:
+   there stands the right form. A change of that file can move the four numbers in `Wrong`. *)
+PROCEDURE Stops(call: STRING; line: INTEGER): BOOLEAN;
+VAR args, env: ARRAY 4 OF STRING; child: Children.Child; setup: Children.Setup; outcome: Children.Outcome; report: Files.Report; text: STRING; why: INTEGER;
+BEGIN
+  args[0] := "-c"; args[1] := "exec \"$0\" \"$1\" 2>stopped.txt"; ASSERT(Process.ProgramName(args[2]) = Process.Ok); args[3] := call;
+  ASSERT(Children.StartWith(child, "/bin/sh", args, 4, env, 0, setup) = Children.Ok); ASSERT(Children.Wait(child, 20000, outcome) = Children.Ok);
+  ASSERT(Files.ReadText("stopped.txt", 10000, text, report) = IO.Ok); ASSERT(Files.Remove("stopped.txt", why) = IO.Ok)
+RETURN (Children.Kind(outcome) = Children.Exited) & (Children.Code(outcome) = 1) & Text.Contains(text, "/src/XML/Access.ob:" + Text.FromInt(line) + ":")
+END Stops;
+
+PROCEDURE Wrong;
+BEGIN
+  ASSERT(Stops("NextElement", 333));
+  ASSERT(Stops("NextInside", 348));
+  ASSERT(Stops("TextOr", 420));
+  ASSERT(Stops("AttributeOr", 433))
+END Wrong;
+
+(* What the started program does: one call, with a path that is not written correctly. *)
+PROCEDURE Call(which: STRING);
+VAR doc, item: XML.Node; i: INTEGER;
+BEGIN
+  Read("<a><b c='1'/></a>", doc);
+  IF which = "NextElement" THEN ASSERT(~XML.NextElement(doc, "/a/b", i, item))
+  ELSIF which = "NextInside" THEN ASSERT(~XML.NextInside(doc, "a/b", i, item))
+  ELSIF which = "TextOr" THEN ASSERT(XML.TextOr(doc, "a/./b", "z") = "z")
+  ELSIF which = "AttributeOr" THEN ASSERT(XML.AttributeOr(doc, "@c", "z") = "z") END
+END Call;
+
+(* An Error of XML takes that of a reader, and then nothing old is in the sentence. *)
+PROCEDURE FromReader;
+VAR r: R.Reader; e: R.Event; err: XML.Error; doc: XML.Node; input: Bytes.Range; status: INTEGER;
+BEGIN
+  ASSERT(XML.LoadFile("none.xml", doc, err) = XML.FileMissing); input.count := 11;
+  REPEAT status := R.Next(r, "<a><b></c>\n"::bytes, input, e) UNTIL status # R.Ok;
+  ASSERT(status = R.Syntax); R.GetError(r, err); ASSERT(err.code = XML.Syntax);
+  ASSERT(XML.Explain(err) = "line 1, column 7: this is not the end of the open element");
+  ASSERT(XML.Parse("<a>", doc, err) = XML.Truncated); ASSERT(XML.Explain(err) = "line 1, column 4: the document ends before </a> for the element at line 1, column 1")
+END FromReader;
+
+PROCEDURE Sentences;
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 19 DO ASSERT(XML.Describe(i) # XML.Describe(-1)) END; ASSERT(XML.Describe(20) = "unknown status")
+END Sentences;
+
+PROCEDURE main(): INTEGER;
+VAR call: STRING;
+BEGIN
+  IF Process.Argument(0, call) = Process.Ok THEN Call(call)
+  ELSE
+    Read("<a>kept</a>", kept);
+    Errors; Marks; Lines; Finding; Attributes; Walking; Nothing; Limits; Doctypes; Encodings; Long; Building; Writing; Growth; KeepsDeclarations; Worst; Mistakes; Loading; Defaulted; Wrong; FromReader; Deep; Limited; Sentences
+  END
+RETURN 0 END main;
+END Main.

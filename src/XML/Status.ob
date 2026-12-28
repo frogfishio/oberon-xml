@@ -1,0 +1,27 @@
+MODULE XML.Status;
+(* Internal. The one numbering of statuses, reasons and kinds of event, free of STRING so that XML.Reader
+   works without a heap. Clients read the names from XML or XML.Reader. *)
+
+CONST
+  Ok* = 0; NeedInput* = 1; InvalidRange* = 2; InvalidState* = 3; Truncated* = 4; Syntax* = 5;
+  InvalidCharacter* = 6; InvalidText* = 7; Duplicate* = 8; UnknownEntity* = 9; Doctype* = 10;
+  Unsupported* = 11; TooLarge* = 12; InvalidNamespace* = 13; NoSpace* = 14; Missing* = 15; InvalidName* = 16;
+  InvalidValue* = 17; FileMissing* = 18; CannotRead* = 19;
+
+  (* What exactly was wrong. Explain of XML has a sentence for each. *)
+  NoReason* = 0; WantRoot* = 1; AfterRoot* = 2; SecondRoot* = 3; WantName* = 4; WantSpace* = 5; WantAttribute* = 6;
+  WantEquals* = 7; WantQuote* = 8; WantGreater* = 9; LessInValue* = 10; BareAmpersand* = 11; BadReference* = 12;
+  Mismatch* = 13; StrayEnd* = 14; BadMarkup* = 15; Dashes* = 16; CloseCdata* = 17; LateDeclaration* = 18;
+  BadDeclaration* = 19; ReservedTarget* = 20; BadDoctype* = 21; LateDoctype* = 22; Subset* = 23; NoMark* = 24;
+  OtherEncoding* = 25; WrongEncoding* = 26; NotASCII* = 27; TooDeep* = 28; ManyAttributes* = 29; LongName* = 30;
+  LongNames* = 31; LongDeclaration* = 32; MissingEnd* = 33; NeverClosed* = 34; BadScalar* = 35; MissingRoot* = 36;
+  BadQName* = 37; Undeclared* = 38; Reserved* = 39; EmptyNamespace* = 40; SameName* = 41; ManyBytes* = 42;
+  ManyNodes* = 43; BadTarget* = 44; CutCharacter* = 45; OnlyInDTD* = 46; LongSpace* = 47;
+
+  (* With a Builder. *)
+  NothingBegun* = 50; StillOpen* = 51; TextOutside* = 52; LateAttribute* = 53; NotFirst* = 54; IsNone* = 55; BadName* = 56;
+  BadComment* = 57; BadData* = 58; LongDocument* = 59;
+
+  (* With a file. *)
+  Denied* = 60; IsDirectory* = 61; BadPath* = 62;
+END XML.Status.

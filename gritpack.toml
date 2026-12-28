@@ -1,0 +1,14 @@
+[package]
+name = "@oberon/xml"
+version = "1.0.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "Reads XML 1.0 with namespaces into one plain value, asks it by path, builds and writes it, or streams it without a heap."
+keywords = ["oberon", "oberon-07z", "xml", "parser", "namespaces", "streaming", "writer"]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+files = ["src/**", "README.md", "LIMITS.md", "CHANGELOG.md", "LICENSE"]
+
+[dependencies]
+"@oberon/stdlib" = "^1.0.0"

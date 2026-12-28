@@ -1,0 +1,341 @@
+MODULE Maker;
+(* Documents made from a seed, well-formed ones in every way of writing them and
+   damaged ones, and calls of the builder. *)
+IMPORT Reference, Random, Managed := Bytes.Managed, Text;
+
+CONST
+  Names = "a¦b¦c¦title¦x-y.z_1¦_¦été¦漢¦a\u{301}¦XML¦xmlx";
+  URIs = "urn:one¦urn:two¦http://x.example/?a=1&b=2";
+  Pieces = "<¦>¦&¦\"¦'¦/¦=¦ ¦\n¦\r¦\r\n¦\t¦--¦-¦?¦?>¦]]>¦]¦]]¦<![CDATA[¦<!--¦-->¦<?¦<!¦&amp;¦&#¦;¦&lt;¦&#0;¦&#x1F600;¦&#xD800;¦&#xFFFE;¦&nbsp;¦:¦xmlns¦xmlns:p=\"urn:one\"¦xml:¦ a=\"1\"¦ p:a=\"1\"¦</a>¦<a>¦<a/>¦<p:a/>¦\u{7f}¦\u{85}¦\u{2028}¦\u{feff}¦é¦\u{b7}¦0¦<?xml version=\"1.0\"?>¦<!DOCTYPE a>¦<!DOCTYPE a [ ]>¦<!DOCTYPE a SYSTEM \"s\">";
+  Never = "\0¦\u{1b}¦\u{fffe}¦\u{b}¦\u{ffff}¦\u{1f}";
+  Letters = "a¦b¦ ¦ ¦\t¦\n¦\r¦\r\n¦<¦>¦&¦\"¦'¦]¦]¦-¦?¦=¦é¦漢¦\u{1f600}¦\u{7f}¦\u{85}¦\u{2028}¦\u{d7ff}¦\u{e000}¦\u{fffd}¦\u{10000}¦\u{10ffff}";
+  UTF8* = 0; Little* = 1; Big* = 2; Latin* = 3; Windows* = 4;
+
+TYPE
+  Maker* = RECORD r: Random.State END;
+  Table = RECORD count: INTEGER; item: ARRAY 80 OF STRING END;                 (* One of the lists above, in parts. *)
+  Scope = RECORD count: INTEGER; prefix, uri: ARRAY 40 OF STRING END;
+
+VAR room: ARRAY 200000 OF BYTE; used: INTEGER; names, pieces, letters: Table;
+
+PROCEDURE Split(list: STRING; VAR t: Table);
+VAR rest, tail: STRING;
+BEGIN
+  t.count := 0; rest := list; WHILE Text.Cut(rest, "¦", t.item[t.count], tail) DO INC(t.count); rest := tail END;
+  t.item[t.count] := rest; INC(t.count)
+END Split;
+
+PROCEDURE Start*(VAR m: Maker; seed: INTEGER);
+BEGIN Random.Seed(m.r, seed); Split(Names, names); Split(Pieces, pieces); Split(Letters, letters)
+END Start;
+
+PROCEDURE Below*(VAR m: Maker; n: INTEGER): INTEGER;
+VAR x: INTEGER;
+BEGIN ASSERT(Random.Below(m.r, n, x))
+RETURN x
+END Below;
+
+(* TRUE in so many of a thousand. *)
+PROCEDURE Often(VAR m: Maker; share: INTEGER): BOOLEAN;
+RETURN Below(m, 1000) < share
+END Often;
+
+PROCEDURE Pick(VAR m: Maker; list: STRING): STRING;
+VAR n, i: INTEGER; rest, part, tail: STRING;
+BEGIN
+  n := 1; FOR i := 0 TO LEN(list) - 1 DO INC(n, ORD(list[i] = "¦")) END;
+  n := Below(m, n); rest := list; WHILE n > 0 DO ASSERT(Text.Cut(rest, "¦", part, tail)); rest := tail; DEC(n) END;
+  IF Text.Cut(rest, "¦", part, tail) THEN rest := part END
+RETURN rest
+END Pick;
+
+PROCEDURE One(VAR m: Maker; VAR t: Table): STRING;
+RETURN t.item[Below(m, t.count)]
+END One;
+
+PROCEDURE Part(s: STRING; from, end: INTEGER): STRING;
+VAR r: STRING;
+BEGIN IF end > from THEN ASSERT(Text.Substr(s, from, end - from, r)) END
+RETURN r
+END Part;
+
+PROCEDURE Without(s, bad, good: STRING): STRING;
+VAR r: STRING;
+BEGIN ASSERT(Text.Replace(s, bad, good, r))
+RETURN r
+END Without;
+
+PROCEDURE Letter(VAR m: Maker; most: INTEGER): STRING;
+VAR s: STRING; n, count: INTEGER;
+BEGIN count := Below(m, most + 1); FOR n := 1 TO count DO s := s + One(m, letters) END
+RETURN s
+END Letter;
+
+PROCEDURE Space(VAR m: Maker): STRING;
+RETURN Pick(m, " ¦ ¦ ¦\n¦\t¦\r\n¦\r¦  \n ")
+END Space;
+
+PROCEDURE Gap(VAR m: Maker): STRING;
+VAR s: STRING;
+BEGIN IF Often(m, 250) THEN s := Space(m) END
+RETURN s
+END Gap;
+
+(* A reference to a character, by name or number. *)
+PROCEDURE Refer(VAR m: Maker; c: CHAR): STRING;
+VAR s, number: STRING;
+BEGIN
+  number := Text.FromIntBase(ORD(c), 16); IF Often(m, 500) THEN number := Text.UpperASCII(number) END;
+  s := "&#x" + (Pick(m, "¦¦0¦000000000") + number); IF Often(m, 330) THEN s := "&#" + (Pick(m, "¦¦0¦000000000") + Text.FromInt(ORD(c))) END;
+  IF Often(m, 250) THEN CASE ORD(c) OF 60: s := "&lt" | 62: s := "&gt" | 38: s := "&amp" | 34: s := "&quot" | 39: s := "&apos" ELSE END END
+RETURN s + ";"
+END Refer;
+
+(* So long that an event cannot hold it, or just. *)
+PROCEDURE Long(VAR m: Maker): STRING;
+VAR n, i: INTEGER; s, part: STRING;
+BEGIN
+  part := Pick(m, "a¦é¦漢¦\u{1f600}¦]¦ab "); ASSERT(Text.ParseInt(Pick(m, "255¦256¦341¦342¦1000¦1023¦1024¦1025¦2050"), n, i) = 0); ASSERT(Text.Repeat(part, n, s))
+RETURN s
+END Long;
+
+PROCEDURE Words(VAR m: Maker): STRING;
+VAR s, raw, piece: STRING; n, i, count: INTEGER;
+BEGIN
+  IF Often(m, 10) THEN s := Long(m)
+  ELSE
+    count := Below(m, 9); FOR n := 1 TO count DO         (* raw is what was written as it is since the last markup. *)
+      piece := Pick(m, "]]¦]¦>¦¦¦¦¦"); IF piece = "" THEN piece := One(m, letters) END;
+      IF Often(m, 100) THEN s := s + ("<![CDATA[" + Without(Letter(m, 6), "]]>", "]] >") + "]]>"); raw := ""
+      ELSIF (piece = "<") OR (piece = "&") OR (piece = ">") & Text.EndsWith(raw, "]]") OR Often(m, 170) THEN FOR i := 0 TO LEN(piece) - 1 DO s := s + Refer(m, piece[i]) END; raw := ""
+      ELSE s := s + piece; raw := raw + piece END
+    END
+  END
+RETURN s
+END Words;
+
+PROCEDURE Quoted(VAR m: Maker; value: STRING): STRING;
+VAR quote, s: STRING; i: INTEGER;
+BEGIN
+  quote := Pick(m, "\"¦'"); s := quote;
+  FOR i := 0 TO LEN(value) - 1 DO IF (value[i] = "<") OR (value[i] = "&") OR (value[i] = quote[0]) OR Often(m, 100) THEN s := s + Refer(m, value[i]) ELSE s := s + STR(value[i]) END END
+RETURN s + quote
+END Quoted;
+
+PROCEDURE Value(VAR m: Maker): STRING;
+VAR s: STRING;
+BEGIN IF Often(m, 5) THEN s := "\"" + Long(m) + "\"" ELSE s := Quoted(m, Letter(m, 6)) END
+RETURN s
+END Value;
+
+PROCEDURE Equals(VAR m: Maker): STRING;
+VAR s: STRING;
+BEGIN s := Gap(m) + "="; s := s + Gap(m)
+RETURN s
+END Equals;
+
+PROCEDURE Comment(VAR m: Maker): STRING;
+VAR s: STRING;
+BEGIN s := Without(Without(Letter(m, 6), "--", "- "), "--", "- "); WHILE Text.EndsWith(s, "-") DO s := Part(s, 0, LEN(s) - 1) END
+RETURN "<!--" + s + "-->"
+END Comment;
+
+PROCEDURE Instruction(VAR m: Maker): STRING;
+VAR s, data: STRING;
+BEGIN
+  data := Without(Letter(m, 6), "?>", "? "); s := "<?" + Pick(m, "a¦b¦xml-stylesheet¦é"); IF (data # "") OR Often(m, 300) THEN s := s + Space(m) + data END
+RETURN s + "?>"
+END Instruction;
+
+PROCEDURE SpaceOf(s: Scope; prefix: STRING): STRING;
+VAR i: INTEGER; u: STRING;
+BEGIN u := prefix; IF prefix = "" THEN u := "-" END; FOR i := 0 TO s.count - 1 DO IF s.prefix[i] = prefix THEN u := s.uri[i] END END
+RETURN u
+END SpaceOf;
+
+PROCEDURE Element(VAR m: Maker; depth: INTEGER; outside: Scope): STRING;
+VAR scope: Scope; attribute: ARRAY 40 OF STRING; n, i, k, first: INTEGER; prefix, u, list, name, local, taken, tag, body: STRING; done: BOOLEAN;
+BEGIN
+  scope := outside; first := scope.count; n := 0;
+  WHILE (n < 8) & Often(m, 250) DO
+    prefix := Pick(m, "¦p¦q¦xmlx"); done := FALSE; FOR i := first TO scope.count - 1 DO done := done OR (scope.prefix[i] = prefix) END;
+    IF ~done THEN
+      u := Pick(m, URIs); IF (prefix = "") & Often(m, 400) THEN u := "" END;
+      scope.prefix[scope.count] := prefix; scope.uri[scope.count] := u; INC(scope.count);
+      name := "xmlns"; IF prefix # "" THEN name := "xmlns:" + prefix END; attribute[n] := name + Equals(m); attribute[n] := attribute[n] + Quoted(m, u); INC(n)
+    END
+  END;
+  FOR i := 0 TO scope.count - 1 DO IF scope.prefix[i] # "" THEN list := list + (scope.prefix[i] + "¦") END END;
+  WHILE (n < 30) & Often(m, 400) DO
+    local := One(m, names); prefix := ""; IF Often(m, 500) THEN prefix := Pick(m, list + "xml") END;
+    IF prefix = "" THEN u := "-" ELSE u := SpaceOf(scope, prefix) END;
+    IF ~Text.Contains(taken, "|" + u + "¦" + local + "|") THEN
+      taken := taken + ("|" + u + "¦" + local + "|"); IF prefix # "" THEN local := prefix + ":" + local END;
+      attribute[n] := local + Equals(m); attribute[n] := attribute[n] + Value(m); INC(n)
+    END
+  END;
+  name := One(m, names); IF (list # "") & Often(m, 500) THEN name := Pick(m, Part(list, 0, LEN(list) - 1)) + ":" + name END;
+  tag := "<" + name;
+  WHILE n > 0 DO k := Below(m, n); tag := tag + (Space(m) + attribute[k]); DEC(n); attribute[k] := attribute[n] END; tag := tag + Gap(m);
+  IF depth < 5 THEN
+    WHILE Often(m, 600) DO
+      CASE Below(m, 6) OF 0, 1: body := body + Words(m) | 2: body := body + Comment(m) | 3: body := body + Instruction(m) | 4, 5: body := body + Element(m, depth + 1, scope) END
+    END
+  END;
+  IF (body = "") & Often(m, 700) THEN tag := tag + "/>" ELSE tag := tag + (">" + body + "</" + name) + Gap(m) + ">" END
+RETURN tag
+END Element;
+
+PROCEDURE Miscellany(VAR m: Maker): STRING;
+VAR s: STRING; n, count: INTEGER;
+BEGIN count := Below(m, 3); FOR n := 1 TO count DO CASE Below(m, 3) OF 0: s := s + Space(m) | 1: s := s + Comment(m) | 2: s := s + Instruction(m) END END
+RETURN s
+END Miscellany;
+
+PROCEDURE Setting(VAR m: Maker; name, list: STRING): STRING;
+VAR s, quote: STRING;
+BEGIN s := name + Equals(m); quote := Pick(m, "\"¦'"); s := s + quote; s := s + Pick(m, list)
+RETURN s + quote
+END Setting;
+
+(* A document, and the encoding that it is written for. *)
+PROCEDURE Document*(VAR m: Maker; VAR s: STRING; VAR code: INTEGER);
+VAR none: Scope; list: STRING;
+BEGIN
+  code := Below(m, 12); IF code > Windows THEN code := UTF8 END; s := "";
+  IF (code >= Latin) OR Often(m, 400) THEN
+    s := "<?xml" + Space(m); s := s + Setting(m, "version", "1.0¦1.0¦1.1¦1.9");
+    IF (code >= Latin) OR Often(m, 600) THEN
+      CASE code OF
+        UTF8: list := "UTF-8¦utf-8¦Utf-8¦UTF-8¦UTF-8¦utf8¦US-ASCII¦UTF-16¦koi8-r" | Little, Big: list := "UTF-16¦utf-16¦UTF-16¦UTF-8"
+      | Latin: list := "ISO-8859-1¦iso-8859-1¦latin1¦Latin-1¦iso8859-1¦ISO_8859-1" | Windows: list := "windows-1252¦Windows-1252¦cp1252"
+      END;
+      s := s + Space(m); s := s + Setting(m, "encoding", list)
+    END;
+    IF Often(m, 400) THEN s := s + Space(m); s := s + Setting(m, "standalone", "yes¦no") END;
+    s := s + Gap(m) + "?>"
+  END;
+  s := s + Miscellany(m);
+  IF Often(m, 100) THEN
+    s := s + "<!DOCTYPE" + Space(m); s := s + One(m, names);
+    CASE Below(m, 3) OF
+      0: | 1: s := s + Space(m) + "SYSTEM"; s := s + Space(m); s := s + Pick(m, "\"a'<&>\"¦'é\"'")
+    | 2: s := s + Space(m) + "PUBLIC"; s := s + Space(m); s := s + Pick(m, "\"-//W3C//DTD X'1.0//EN\"¦'a\nb%'"); s := s + Space(m) + "\"http://x/\""
+    END;
+    s := s + Gap(m) + ">"; s := s + Miscellany(m)
+  END;
+  s := s + Element(m, 0, none); s := s + Miscellany(m)
+END Document;
+
+PROCEDURE Damage*(VAR m: Maker; s: STRING): STRING;
+VAR n, i, k, t: INTEGER; piece: STRING;
+BEGIN
+  n := Below(m, 5) - 1; IF n < 1 THEN n := 1 END;
+  WHILE n > 0 DO
+    i := Below(m, LEN(s) + 1); k := i + Below(m, 9); IF k > LEN(s) THEN k := LEN(s) END; t := i + 1; IF t > LEN(s) THEN t := LEN(s) END;
+    IF Often(m, 50) THEN piece := Pick(m, Never) ELSE piece := One(m, pieces) END;
+    CASE Below(m, 5) OF
+      0: s := Part(s, 0, i) + Part(s, k, LEN(s)) | 1: s := Part(s, 0, i) + piece + Part(s, i, LEN(s)) | 2: s := Part(s, 0, i) + piece + Part(s, k, LEN(s))
+    | 3: s := Part(s, 0, k) + Part(s, i, LEN(s)) | 4: s := Part(s, 0, i) + piece + Part(s, t, LEN(s))
+    END;
+    DEC(n)
+  END
+RETURN s
+END Damage;
+
+(* ---- Bytes ---- *)
+
+PROCEDURE Put(b: INTEGER);
+BEGIN room[used] := b; INC(used)
+END Put;
+
+PROCEDURE All(): BYTES;
+VAR data: BYTES;
+BEGIN ASSERT(Managed.Freeze(room, used, data) = Managed.Ok)
+RETURN data
+END All;
+
+PROCEDURE Encoded*(VAR m: Maker; s: STRING; code: INTEGER): BYTES;
+VAR i, c: INTEGER; data: BYTES;
+
+  PROCEDURE Unit(u: INTEGER);
+  BEGIN IF code = Little THEN Put(u MOD 256); Put(u DIV 256) ELSE Put(u DIV 256); Put(u MOD 256) END
+  END Unit;
+
+BEGIN
+  used := 0;
+  IF (code = UTF8) OR (code >= Latin) & Often(m, 400) THEN      (* UTF-8 with a mark that declares something else *)
+    IF (code # UTF8) OR Often(m, 100) THEN Put(0EFH); Put(0BBH); Put(0BFH) END;
+    data := Text.Encode(s); FOR i := 0 TO LEN(data) - 1 DO Put(data[i]) END
+  ELSE
+    IF code < Latin THEN Unit(0FEFFH) END;
+    FOR i := 0 TO LEN(s) - 1 DO
+      c := ORD(s[i]);
+      IF code >= Latin THEN IF c < 256 THEN Put(c) ELSE Put(128 + c MOD 128) END
+      ELSIF c < 10000H THEN Unit(c) ELSE Unit(0D800H + (c - 10000H) DIV 1024); Unit(0DC00H + c MOD 1024) END
+    END
+  END
+RETURN All()
+END Encoded;
+
+(* Damage to the bytes. *)
+PROCEDURE Broken*(VAR m: Maker; data: BYTES): BYTES;
+CONST Odd = "\u{80}\u{c0}\u{c3}\u{e0}\u{ed}\u{f0}\u{f4}\u{f5}\u{ff}\u{d8}\u{dc}\0<";
+VAR i, at, kind, b: INTEGER;
+BEGIN
+  at := Below(m, LEN(data) + 1); kind := Below(m, 4); used := 0; b := Below(m, 26); IF b < 13 THEN b := ORD(Odd[b]) ELSE b := Below(m, 256) END;
+  FOR i := 0 TO at - 1 DO Put(data[i]) END;
+  IF (kind = 1) OR (kind = 2) THEN Put(b) END;
+  IF kind # 3 THEN FOR i := at + ORD(kind # 1) TO LEN(data) - 1 DO Put(data[i]) END END
+RETURN All()
+END Broken;
+
+(* ---- Calls of the builder ---- *)
+
+(* Mostly correct ones, with texts that try to be markup. *)
+PROCEDURE Calls*(VAR m: Maker; VAR calls: Reference.Calls);
+VAR n, k, depth, count: INTEGER; fresh: BOOLEAN; name: STRING;
+
+  PROCEDURE Bad(): BOOLEAN;
+  RETURN Often(m, 10)
+  END Bad;
+
+  PROCEDURE Any(): STRING;
+  VAR s: STRING; n, count: INTEGER;
+  BEGIN
+    count := Below(m, 5); FOR n := 1 TO count DO IF Often(m, 667) THEN s := s + One(m, letters) ELSE s := s + One(m, pieces) END END; IF Bad() THEN s := s + Pick(m, Never) END
+  RETURN s
+  END Any;
+
+  PROCEDURE Name(): STRING;
+  VAR s: STRING;
+  BEGIN IF Bad() THEN s := Pick(m, "a:b:c¦¦a b¦1¦p:¦:a¦q:a¦{u}a¦*¦a>¦-a¦p:1¦{*}a") ELSE s := Pick(m, Names + "¦p:a¦xml:id") END
+  RETURN s
+  END Name;
+
+  PROCEDURE Add(op: INTEGER; a, b: STRING);
+  BEGIN calls.call[calls.count].op := op; calls.call[calls.count].a := a; calls.call[calls.count].b := b; INC(calls.count)
+  END Add;
+
+BEGIN
+  calls.count := 0; IF Often(m, 300) THEN Add(8, "", "") END;
+  Add(1, Pick(m, "a¦p:a"), ""); Add(3, "xmlns:p", "urn:one"); depth := 1; fresh := TRUE;
+  count := Below(m, 15); FOR n := 1 TO count DO
+    k := Below(m, 100);
+    IF fresh & (k < 50) THEN name := Name(); IF Often(m, 300) & Text.StartsWith(name, "p:") THEN name := "xml:" + Part(name, 2, LEN(name)) END; Add(3, name, Any())
+    ELSIF k < 60 THEN Add(4, Any(), ""); fresh := FALSE
+    ELSIF k < 70 THEN Add(1, Name(), ""); INC(depth); fresh := TRUE
+    ELSIF (k < 78) & ((depth > 1) OR Bad()) THEN Add(2, "", ""); DEC(depth); fresh := FALSE
+    ELSIF k < 86 THEN name := Name(); Add(5, name, Any()); fresh := FALSE
+    ELSIF k < 93 THEN Add(6, Without(Without(Any(), "--", "- "), "\r", ""), ""); IF Bad() THEN Add(6, Any(), "") END; fresh := FALSE
+    ELSIF Bad() THEN Add(3, "late", "")
+    ELSE
+      name := Pick(m, "t¦xml-t¦é"); IF Bad() THEN name := Pick(m, "t¦xml¦xmL¦a:b¦x y") END;
+      Add(7, name, Without(Without(Any(), "?>", ""), "\r", "")); fresh := FALSE
+    END
+  END;
+  IF Bad() THEN INC(depth) END; WHILE depth > 0 DO Add(2, "", ""); DEC(depth) END;
+  IF Often(m, 100) THEN Add(6, "after", "") END;
+  IF Bad() THEN CASE Below(m, 3) OF 0: Add(1, "a", "") | 1: Add(4, "x", "") | 2: Add(8, "", "") END END
+END Calls;
+END Maker.

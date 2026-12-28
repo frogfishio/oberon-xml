@@ -1,0 +1,310 @@
+(* The names, the types and the errors. The other parts, in src/XML:
+   Reader.ob      what is XML, one event at a time, with Characters.ob and Status.ob
+   Parse.ob       a document from those events, and its namespaces
+   Store.ob       the memory for that
+   Access.ob      asking a document
+   Write.ob       a document, or a part of one, as text
+   Build.ob       a document, call by call
+   Files.ob       the calls with a file *)
+(*! Is the input endless, larger than the memory, or is there no heap? Then take XML.Reader, which gives one event at a time. Is it
+    a web page? HTML is not XML, and most pages are refused. *)
+(** XML 1.0 with namespaces as one plain value: read it by path, walk through it, build it, write it.
+
+    `LoadFile` reads a file and `Parse` a text. `TextOr(doc, "order/customer", "?")` and `GetAttribute` read from it, `NextElement`
+    goes through all elements at a path, and `Next` through everything. A `Builder` makes a new document, and `Format` writes one.
+    Nothing has to be closed. It needs a heap.
+
+    A document cannot make it open a file or the network, and no entity is expanded but the five of XML. Every call that gives a
+    status gives Ok, which is 0, or another of the constants here. `Describe` and `Explain` put it in words. *)
+MODULE XML;
+IMPORT S := XML.Status, R := XML.Reader, Strings := Text;
+
+CONST
+  (** Done. *)
+  Ok* = S.Ok;
+  (** A limit is out of range. *)
+  InvalidRange* = S.InvalidRange;
+  (** A call does not fit those before it: something with a Builder, or a Node that nothing was read into. *)
+  InvalidState* = S.InvalidState;
+  (** The document ends too early. *)
+  Truncated* = S.Truncated;
+  (** It is not XML. *)
+  Syntax* = S.Syntax;
+  (** A character that XML does not allow, such as a zero byte, also when it is written as &#0; *)
+  InvalidCharacter* = S.InvalidCharacter;
+  (** The bytes are not in the encoding of the document. *)
+  InvalidText* = S.InvalidText;
+  (** An element has the same attribute twice, by its name or by its namespace. *)
+  Duplicate* = S.Duplicate;
+  (** An entity other than the five of XML, such as &nbsp; *)
+  UnknownEntity* = S.UnknownEntity;
+  (** A DOCTYPE with declarations in brackets, or any DOCTYPE if `doctype` in the limits is FALSE. *)
+  Doctype* = S.Doctype;
+  (** An encoding that `ParseBytes` does not read, or a declared one that is not that of the document. *)
+  Unsupported* = S.Unsupported;
+  (** Over one of the limits. *)
+  TooLarge* = S.TooLarge;
+  (** It is XML, but it breaks the rules for namespaces, for example with a prefix that is not declared. *)
+  InvalidNamespace* = S.InvalidNamespace;
+  (** There is not enough memory. *)
+  NoSpace* = S.NoSpace;
+  (** There is no such element, attribute or prefix. *)
+  Missing* = S.Missing;
+  (** A name or a path is not written correctly. *)
+  InvalidName* = S.InvalidName;
+  (** A comment or an instruction cannot hold this text. *)
+  InvalidValue* = S.InvalidValue;
+  (** There is no such file. *)
+  FileMissing* = S.FileMissing;
+  (** The file is there, or its folder, but it cannot be read. *)
+  CannotRead* = S.CannotRead;
+
+  (** The kind of a Node that nothing was read into. *)
+  None* = 0;
+  (** The kind of a whole document. In it are its outermost element, and the comments and instructions around that one. *)
+  DocumentNode* = 1;
+  (** The kind of an element. *)
+  ElementNode* = 2;
+  (** The kind of a text, also of one that is only white space. *)
+  TextNode* = 3;
+  (** The kind of a comment. *)
+  CommentNode* = 4;
+  (** The kind of a processing instruction, such as <?xml-stylesheet href="a.css"?> *)
+  InstructionNode* = 5;
+  AttributeNode = 6; DeclarationNode = 7;  (* An attribute, and one that is xmlns or xmlns:p. *)
+
+  (** The highest value of `bytes` in Limits: 1 GiB. *)
+  MaxBytes* = 1073741824;   (* LIMITS.md#one-gibibyte *)
+  (** The highest value of `depth` in Limits. *)
+  MaxDepth* = R.MaxDepth;
+  (** The highest value of `attributes` in Limits. *)
+  MaxAttributes* = R.MaxAttributes;
+
+  (** The namespace that the prefix xml always has, as in xml:lang. *)
+  XMLNamespace* = "http://www.w3.org/XML/1998/namespace";
+  (** The namespace of the attributes xmlns and xmlns:p. *)
+  XMLNSNamespace* = "http://www.w3.org/2000/xmlns/";
+
+  (* A document is its nodes, NodeSize bytes each in little-endian fields of four, and the UTF-8 of all names
+     and texts. Node 0 is the document. The others are in the order of the file. An element is followed by its
+     attributes, then by its contents. After the nodes come the numbers of all declarations, four bytes each, in the order of
+     their prefixes, and those of one prefix in the order of the file. *)
+  NodeSize = 40;   (* LIMITS.md#one-gibibyte *)
+  KindAt = 0;                              (* Plus LocalUnit for each byte before the local part of the name. *)
+  ParentAt = 4;
+  EndAt = 8;                               (* The first node after this one and all it contains. LIMITS.md#layout-of-a-node *)
+  LineAt = 12; ColumnAt = 16;
+  NameAt = 20; NameSize = 24;
+  TextAt = 28; TextSize = 32;              (* For an element, TextSize is the number of its attributes. LIMITS.md#layout-of-a-node *)
+  SpaceAt = 36;                            (* The xmlns attribute with the namespace, or one of these two. For an xmlns attribute the
+                                              one with the same prefix around it, which it hides, or NoSpaceNode. *)
+  PlaceSize = 4;                           (* The number of a declaration. LIMITS.md#one-gibibyte *)
+  NoSpaceNode = 0; XMLSpaceNode = 1;
+  LocalUnit = 16;                          (* More than any kind. LIMITS.md#layout-of-a-node *)
+  NotAName = 2000;                         (* More than any place in a name. LIMITS.md#layout-of-a-node *)
+
+TYPE
+  (** A document, or an element, a text, a comment or an instruction in it. It is a plain value: a copy is independent, stays valid
+      for as long as you keep it, and nothing has to be closed. It keeps its whole document in memory. *)
+  Node* = RECORD nodes, text: BYTES; at: INTEGER END;
+
+  (** One attribute of an element, as `NextAttribute` gives it.
+
+      `name`: as it is written, such as xlink:href. `localName`: without the prefix, href. `namespace`: what the prefix stands for,
+      http://www.w3.org/1999/xlink, or empty. An attribute without a prefix has no namespace. `value`: the text, with references
+      resolved. `line`, `column`: where the name starts, from 1 and in characters. *)
+  Attribute* = RECORD
+    name*: STRING;
+    localName*: STRING;
+    namespace*: STRING;
+    value*: STRING;
+    line*, column*: INTEGER
+  END;
+
+  (** What a document may cost. Start from `Defaults`: in a new Limits all numbers are 0, and that allows nothing.
+
+      `depth`, `attributes`, `doctype` and `ignoreEncoding` are those of XML.Reader. `bytes`: the size of the input, up to MaxBytes.
+      `nodes`: how many elements, attributes, texts, comments and instructions there may be. `namespace`: the bytes of one
+      namespace, counted as `Format` writes it, with &amp; for &. `Format` of a part and `AddNode` can write a namespace once for
+      each part, so many small parts of a stranger's document can become much larger than it, the more so with a higher number.
+      `Limit` of a Builder bounds that. *)
+  Limits* = RECORD (R.Limits)
+    bytes*: INTEGER;
+    nodes*: INTEGER;
+    namespace*: INTEGER
+  END;
+
+  (** What went wrong, and where. `Explain` makes a sentence of it.
+
+      `code`, `offset`, `line` and `column` are those of XML.Reader: the status, and the place in the input. `name`: the name of a
+      file, empty for other input. `firstLine`, `firstColumn`: if an element is not ended, where it starts. Otherwise 0. `call`: for
+      a mistake with a Builder, which of your calls it was, from 1. Otherwise 0. `path`: for a mistake with a Builder, the names of
+      the elements around it, such as order/note. *)
+  Error* = RECORD (R.Error)
+    name*: STRING;
+    firstLine*, firstColumn*: INTEGER;
+    call*: INTEGER;
+    path*: STRING;
+    why: INTEGER;                          (* A reason of XML.Status. *)
+    about: STRING                          (* The element or prefix it is about. *)
+  END;
+
+(* ---- Errors ---- *)
+
+(** A status in a few words, for a message: "there is no such element or attribute". After a failed Parse, LoadFile or Finish,
+    `Explain` says more. *)
+PROCEDURE Describe*(status: INTEGER): STRING;
+VAR s: STRING;
+BEGIN
+  CASE status OF
+    Ok: s := "no error"
+  | S.NeedInput: s := "the reader needs more input"
+  | Missing: s := "there is no such element or attribute"
+  | InvalidName: s := "a name or a path is not written correctly"
+  | Truncated: s := "the document ends too early"
+  | Syntax: s := "this is not well-formed XML"
+  | InvalidCharacter: s := "XML does not allow this character"
+  | InvalidText: s := "the bytes are not in the encoding of the document"
+  | Duplicate: s := "the element already has this attribute"
+  | UnknownEntity: s := "only &lt; &gt; &amp; &apos; &quot; and references by number are supported"
+  | InvalidNamespace: s := "a namespace prefix is not used correctly"
+  | Doctype: s := "a DOCTYPE is not allowed here"
+  | Unsupported: s := "the encoding must be UTF-8, UTF-16, ISO-8859-1 or windows-1252"
+  | TooLarge: s := "a size limit was exceeded"
+  | InvalidRange: s := "an argument is outside its range"
+  | InvalidState: s := "this call does not fit the calls before it"
+  | InvalidValue: s := "a comment or an instruction cannot hold this text"
+  | NoSpace: s := "there is not enough memory"
+  | FileMissing: s := "there is no such file"
+  | CannotRead: s := "the file cannot be read"
+  ELSE s := "unknown status" END
+RETURN s
+END Describe;
+
+(* Characters that could disguise a line of a log. A name in a document cannot
+   have the others, but the name of a file can. *)
+PROCEDURE Shown(name: STRING): STRING;
+VAR s: STRING; i, c: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(name) - 1 DO
+    c := ORD(name[i]);
+    IF (c < 32) OR (c >= 127) & (c < 160) OR (c = 61CH) OR (c >= 200BH) & (c <= 200FH) OR (c >= 2028H) & (c <= 202EH) OR
+       (c >= 2060H) & (c <= 206FH) OR (c = 0FEFFH) THEN s := s + "?" ELSE s := s + STR(name[i]) END
+  END
+RETURN s
+END Shown;
+
+PROCEDURE Position(line, column: INTEGER): STRING;
+RETURN "line " + Strings.FromInt(line) + ", column " + Strings.FromInt(column)
+END Position;
+
+PROCEDURE Reason(why: INTEGER; about, first: STRING; code: INTEGER): STRING;
+VAR s, element: STRING;
+BEGIN
+  element := "</" + about + "> for the element at " + first;
+  CASE why OF
+    S.WantRoot: s := "expected < and the first element"
+  | S.AfterRoot: s := "expected nothing more after the end of the first element"
+  | S.SecondRoot: s := "a document has only one outermost element"
+  | S.WantName: s := "expected a name, or &lt; for a < that is text"
+  | S.WantSpace: s := "expected a space before the next attribute"
+  | S.WantAttribute: s := "expected an attribute, > or />"
+  | S.WantEquals: s := "expected = after the name of the attribute"
+  | S.WantQuote: s := "expected a value in quotes"
+  | S.WantGreater: s := "expected >"
+  | S.LessInValue: s := "expected &lt; for a < in a value, or a closing quote before it"
+  | S.BareAmpersand: s := "expected &amp; for an & that is text"
+  | S.BadReference: s := "expected a reference such as &#233; or &#xE9;"
+  | S.BadScalar: s := "this reference stands for a character that XML does not allow"
+  | S.OnlyInDTD:
+      s := "an entity that only the DTD can define, and the DTD is not read: write the character itself or its number, such as &#160;"
+  | S.Mismatch: IF about = "" THEN s := "this is not the end of the open element" ELSE s := "expected " + element END
+  | S.MissingEnd:
+      IF about = "" THEN s := "the document ends before all its elements are ended" ELSE s := "the document ends before " + element END
+  | S.StrayEnd: s := "there is no open element to end here"
+  | S.BadMarkup: s := "expected <!-- for a comment or, inside an element, <![CDATA["
+  | S.Dashes: s := "a comment cannot contain -- or end with -"
+  | S.CloseCdata: s := "expected ]]&gt; for ]]> in a text"
+  | S.LateDeclaration: s := "<?xml is only allowed at the very start of the document"
+  | S.BadDeclaration: s := "expected a declaration such as <?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+  | S.ReservedTarget: s := "the name xml is reserved, in any case of letters"
+  | S.BadTarget: s := "expected a space or ?> after the name of the instruction"
+  | S.BadDoctype: s := "this DOCTYPE is not written correctly"
+  | S.LateDoctype: s := "a DOCTYPE is only allowed once, before the first element"
+  | S.Subset:
+      s := "a DOCTYPE with declarations in brackets is refused, because they could make a small document huge or read other files"
+  | S.NoMark: s := "UTF-16 is only supported with a byte order mark, and UTF-32 not at all"
+  | S.WrongEncoding: s := "the document is not in the encoding that it declares"
+  | S.NotASCII: s := "the document declares that it is ASCII, and this is not"
+  | S.TooDeep: s := "the elements are nested deeper than the limit"
+  | S.ManyAttributes: s := "the element has more attributes than the limit"
+  | S.LongName: s := "the name is longer than 1024 bytes"
+  | S.LongSpace: s := "the namespace is longer than the limit"
+  | S.LongNames: s := "the names of the open elements and of these attributes together are too long"
+  | S.LongDeclaration: s := "the XML declaration is too long"
+  | S.ManyBytes: s := "the input is larger than the limit"
+  | S.ManyNodes: s := "there are more elements, attributes and texts than the limit"
+  | S.NeverClosed: s := "the markup that starts here never ends"
+  | S.CutCharacter: s := "the document ends inside a character"
+  | S.MissingRoot: s := "the document ends before its first element"
+  | S.BadQName: s := "this name can have at most one colon, between two names"
+  | S.Undeclared: s := "the prefix " + about + " is not declared with an xmlns attribute"
+  | S.Reserved: s := "the prefixes xml and xmlns and their namespaces are reserved"
+  | S.EmptyNamespace: s := "a prefix cannot be declared with an empty namespace"
+  | S.SameName: s := "the element already has this attribute, with another prefix for the same namespace"
+  | S.NothingBegun: s := "a document needs an element"
+  | S.StillOpen: s := "this element is not ended"
+  | S.TextOutside: s := "text belongs inside an element"
+  | S.LateAttribute: s := "an attribute belongs directly after Begin or another attribute"
+  | S.NotFirst: s := "the declaration belongs before everything else"
+  | S.IsNone: s := "nothing was read into this node"
+  | S.BadName: s := "this is not a name, or it has more than one colon"
+  | S.BadComment: s := "a comment cannot hold -- or a carriage return, or end with -"
+  | S.BadData: s := "an instruction cannot hold ?> or a carriage return, or start with white space"
+  | S.LongDocument: s := "the document is longer than the limit of its Builder"
+  | S.Denied: s := "there is no permission to read it"
+  | S.IsDirectory: s := "it is a folder"
+  | S.BadPath: s := "this cannot be the name of a file"
+  ELSE s := Describe(code) END
+RETURN s
+END Reason;
+
+(** The error as one sentence, with its place: "feed.xml, line 1, column 10: expected </br> for the element at line 1, column 5". It
+    can name elements, prefixes and the file, but never a text or a value, since that could be a secret. Characters that could
+    disguise a line are a ? in it, so it can go into a log. It also explains what `GetError` of XML.Reader put into `err`. *)
+PROCEDURE Explain*(err: Error): STRING;
+VAR s: STRING; why: INTEGER;
+
+  PROCEDURE Add(part: STRING);
+  BEGIN IF LEN(s) > 0 THEN s := s + ", " END; s := s + part
+  END Add;
+
+BEGIN
+  why := R.ReasonOf(err);
+  IF why # S.NoReason THEN s := Position(err.line, err.column) + ": " + Reason(why, "", "", err.code)      (* from the reader itself *)
+  ELSE
+    s := Shown(err.name);
+    IF err.line > 0 THEN Add(Position(err.line, err.column)) ELSIF err.call > 0 THEN Add("call " + Strings.FromInt(err.call)) END;
+    IF err.path # "" THEN Add("in " + Shown(err.path)) END;
+    IF LEN(s) > 0 THEN s := s + ": " END;
+    s := s + Reason(err.why, Shown(err.about), Position(err.firstLine, err.firstColumn), err.code)
+  END
+RETURN s
+END Explain;
+
+(* Keep only the name of the file. *)
+PROCEDURE Refuse(VAR err: Error; code, why: INTEGER);
+VAR blank: Error;
+BEGIN blank.name := err.name; blank.code := code; blank.why := why; blank.offset := -1; err := blank
+END Refuse;
+
+(** Set the limits that `Parse`, `ParseBytes` and `LoadFile` use: those of XML.Reader, 16777216 bytes, 1000000 nodes and 256 bytes
+    for a namespace. *)
+PROCEDURE Defaults*(VAR limits: Limits);
+BEGIN R.Defaults(limits); limits.bytes := 16777216; limits.nodes := 1000000; limits.namespace := 256   (* LIMITS.md#defaults *)
+END Defaults;
+
+PROCEDURE Fits(limits: Limits): BOOLEAN;
+RETURN R.Fits(limits) & (limits.bytes >= 0) & (limits.bytes <= MaxBytes) & (limits.nodes >= 0) & (limits.namespace >= 0)
+END Fits;
+END XML.

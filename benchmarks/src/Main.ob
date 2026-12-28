@@ -1,0 +1,72 @@
+MODULE Main;
+(* How long the ordinary calls take. Build it with -O, and take the best of a few runs. *)
+IMPORT XML, R := XML.Reader, Bytes, Console := IO.Console, Managed := Bytes.Managed, Text, Time;
+
+CONST Items = 5000; Media = "http://search.yahoo.com/mrss/";
+
+VAR clock: Time.Clock; from: INTEGER; reader: R.Reader; block: ARRAY 4000000 OF BYTE;
+
+PROCEDURE Now(): INTEGER;
+VAR t: Time.Timestamp;
+BEGIN Time.Wall(clock, t)
+RETURN Time.UnixNanos(t)
+END Now;
+
+(* Say how long it took since the last call, all together and for each of n, and start again. *)
+PROCEDURE Say(what: STRING; n: INTEGER);
+VAR t: INTEGER;
+BEGIN
+  t := Now() - from;
+  ASSERT(Console.PrintLine(what + ": " + Text.FromInt(t DIV 1000000) + " ms, " + Text.FromInt(t DIV n) + " ns each") = 0); from := Now()
+END Say;
+
+PROCEDURE Feed(): STRING;
+VAR b, i: STRING; k: INTEGER;
+BEGIN
+  b := "<rss xmlns:media=\"" + Media + "\"><channel>\n";
+  FOR k := 1 TO Items DO
+    i := Text.FromInt(k);
+    b := b + ("  <item id=\"" + i + "\">\n    <title>Frogs &amp; fish number " + i + "</title>\n    <link>https://example.org/news/" + i
+      + "</link>\n    <description>A few words about it, as every feed has them, for a list of news.</description>\n    <media:thumbnail url=\"https://example.org/"
+      + i + ".png\" width=\"75\"/>\n  </item>\n")
+  END
+RETURN b + "</channel></rss>"
+END Feed;
+
+PROCEDURE Read(what, text: STRING; n: INTEGER; VAR doc: XML.Node);
+VAR err: XML.Error; data: BYTES; input: Bytes.Range; e: R.Event; limits: R.Limits;
+BEGIN
+  data := Text.Encode(text); from := Now(); ASSERT(XML.ParseBytes(data, doc, err) = XML.Ok); Say(what + ", ParseBytes of " + Text.FromInt(LEN(data)) + " bytes", n);
+  R.Defaults(limits); ASSERT(R.Reset(reader, limits) = R.Ok); input.count := LEN(data); ASSERT(Managed.CopyFrom(data, input, block, 0)); from := Now();
+  WHILE R.Next(reader, block, input, e) = R.Ok DO END; ASSERT(R.Finish(reader) = R.Ok); Say("  the same with XML.Reader", n)
+END Read;
+
+PROCEDURE main(): INTEGER;
+VAR doc, item, thing: XML.Node; err: XML.Error; b: XML.Builder; i, k: INTEGER; s, t: STRING;
+BEGIN
+  Time.System(clock); Read("feed", Feed(), Items, doc);
+  from := Now(); i := 0; WHILE XML.NextElement(doc, "rss/channel/item", i, item) DO INC(k) END; ASSERT(k = Items); Say("  NextElement", Items);
+  i := 0; WHILE XML.NextElement(doc, "rss/channel/item", i, item) DO ASSERT(XML.GetText(item, "title", s) = XML.Ok) END; Say("  NextElement and GetText", Items);
+  i := 0; WHILE XML.NextElement(doc, "rss/channel/item", i, item) DO ASSERT(XML.Find(item, "{" + Media + "}thumbnail", thing) = XML.Ok) END;
+  Say("  NextElement and Find in a namespace", Items);
+  s := XML.Text(doc); Say("  Text of all", Items);
+  s := XML.Format(doc); Say("  Format, " + Text.FromInt(LEN(s)) + " characters", Items);
+
+  XML.Begin(b, "rss"); XML.PutAttribute(b, "xmlns:media", Media);
+  i := 0; WHILE XML.NextElement(doc, "rss/channel/item", i, item) DO XML.AddNode(b, item) END; XML.End(b); Say("AddNode of every item", Items);
+  ASSERT(XML.Finish(b, t, err) = XML.Ok); Say("  Finish", Items);
+  XML.Begin(b, "rss"); XML.PutAttribute(b, "xmlns:media", Media);
+  FOR i := 1 TO Items DO
+    XML.Begin(b, "item"); XML.PutAttribute(b, "id", Text.FromInt(i)); XML.PutText(b, "title", "Frogs & fish number " + Text.FromInt(i));
+    XML.PutText(b, "description", "A few words about it, as every feed has them, for a list of news.");
+    XML.Begin(b, "media:thumbnail"); XML.PutAttribute(b, "url", "https://example.org/x.png"); XML.End(b); XML.End(b)
+  END;
+  XML.End(b); Say("Builder, the calls for the items", Items); ASSERT(XML.Finish(b, t, err) = XML.Ok); Say("  Finish", Items);
+
+  ASSERT(Text.Repeat("0123456789abcdef", 65536, s)); Read("one text of 1 MiB", "<a>" + s + "</a>", 1048576, doc);
+  from := Now(); s := XML.Text(doc); Say("  Text", 1048576);
+  FOR i := 1 TO 2000 DO ASSERT(XML.Parse("<server><port>9000</port><host>localhost</host></server>", doc, err) = XML.Ok) END; Say("Parse of one line", 2000);
+  FOR i := 1 TO 100000 DO ASSERT(XML.GetText(doc, "server/port", s) = XML.Ok) END; Say("GetText of server/port", 100000)
+RETURN 0
+END main;
+END Main.

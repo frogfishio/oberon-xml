@@ -1,0 +1,40 @@
+MODULE XML.Characters;
+(* Internal. The character classes of XML 1.0, fifth edition. *)
+
+(* Production 2, Char. *)
+PROCEDURE IsChar*(c: INTEGER): BOOLEAN;
+RETURN (c >= 32) & (c <= 0D7FFH) OR (c = 10) OR (c = 9) OR (c = 13) OR (c >= 0E000H) & (c <= 0FFFDH) OR
+       (c >= 10000H) & (c <= 10FFFFH)
+END IsChar;
+
+(* Production 3, S. *)
+PROCEDURE IsSpace*(c: INTEGER): BOOLEAN;
+RETURN (c = 32) OR (c = 10) OR (c = 9) OR (c = 13)
+END IsSpace;
+
+(* Production 4, NameStartChar. *)
+PROCEDURE IsNameStart*(c: INTEGER): BOOLEAN;
+RETURN (c >= 97) & (c <= 122) OR (c >= 65) & (c <= 90) OR (c = 95) OR (c = 58) OR
+       (c >= 0C0H) & ((c <= 0D6H) OR (c >= 0D8H) & (c <= 0F6H) OR (c >= 0F8H) & (c <= 2FFH) OR   (* LIMITS.md#fixed-by-the-standard *)
+         (c >= 370H) & (c <= 37DH) OR (c >= 37FH) & (c <= 1FFFH) OR (c >= 200CH) & (c <= 200DH) OR
+         (c >= 2070H) & (c <= 218FH) OR (c >= 2C00H) & (c <= 2FEFH) OR (c >= 3001H) & (c <= 0D7FFH) OR
+         (c >= 0F900H) & (c <= 0FDCFH) OR (c >= 0FDF0H) & (c <= 0FFFDH) OR (c >= 10000H) & (c <= 0EFFFFH))
+END IsNameStart;
+
+(* Production 4a, NameChar. *)
+PROCEDURE IsNameChar*(c: INTEGER): BOOLEAN;
+RETURN IsNameStart(c) OR (c >= 48) & (c <= 57) OR (c = 45) OR (c = 46) OR (c = 0B7H) OR
+       (c >= 300H) & (c <= 36FH) OR (c >= 203FH) & (c <= 2040H)
+END IsNameChar;
+
+(* The digit in base 10 or 16, or -1. *)
+PROCEDURE DigitOf*(c, base: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := -1;
+  IF (c >= 48) & (c <= 57) THEN n := c - 48
+  ELSIF (base = 16) & (c >= 65) & (c <= 70) THEN n := c - 55
+  ELSIF (base = 16) & (c >= 97) & (c <= 102) THEN n := c - 87 END
+RETURN n
+END DigitOf;
+END XML.Characters.

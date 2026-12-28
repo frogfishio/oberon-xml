@@ -1,0 +1,847 @@
+(*! Does the document fit in memory? Then `Parse` and `LoadFile` of XML are much easier. Take this for input of any length, for a
+    program without a heap, or to stop early. It checks everything but namespaces: names are given as they are written, and a prefix
+    can be undeclared. *)
+(** XML as a stream of events, from input that may be cut anywhere. It allocates nothing, and keeps no reference to the input.
+
+    A new Reader is ready to use. Give each piece of the input to `Next` until it says NeedInput, then the next piece, and at the
+    end of the input call `Finish`. The events do not depend on where the input was cut.
+
+    The bytes can be UTF-8, UTF-16 with a byte order mark, or US-ASCII, ISO-8859-1 or windows-1252 if the document declares it. What
+    comes out is always UTF-8, with one line feed for each end of a line and with references resolved. *)
+MODULE XML.Reader;
+(* It is a machine that takes one character at a time. A step may give an event and leave its character
+   for the next step. *)
+IMPORT S := XML.Status, C := XML.Characters, Bytes, UTF8 := Text.UTF8;
+
+CONST
+  (* The statuses have the numbers of XML. *)
+  (** There is an event, or `Finish`: the document is complete. *)
+  Ok* = S.Ok;
+  (** All of the piece was used. Give the next one, or call `Finish`. *)
+  NeedInput* = S.NeedInput;
+  (** A limit is out of range, or `input` is not inside `src`. *)
+  InvalidRange* = S.InvalidRange;
+  (** `Finish` was called before `Next` gave NeedInput. *)
+  InvalidState* = S.InvalidState;
+  (** The document ends too early. *)
+  Truncated* = S.Truncated;
+  (** It is not XML. *)
+  Syntax* = S.Syntax;
+  (** A character that XML does not allow. *)
+  InvalidCharacter* = S.InvalidCharacter;
+  (** The bytes are not in the encoding of the document. *)
+  InvalidText* = S.InvalidText;
+  (** An element has two attributes with the same name. *)
+  Duplicate* = S.Duplicate;
+  (** An entity other than the five of XML, such as &nbsp; *)
+  UnknownEntity* = S.UnknownEntity;
+  (** A DOCTYPE with declarations in brackets, or any if `doctype` in the limits is FALSE. *)
+  Doctype* = S.Doctype;
+  (** An encoding that it does not read, or a declared one that is not that of the document. *)
+  Unsupported* = S.Unsupported;
+  (** Over one of the limits. *)
+  TooLarge* = S.TooLarge;
+
+  (** An element begins. The data is its name. Its attributes follow, and then StartContent. *)
+  StartElement* = 1;
+  (** An attribute. The data is its name, and a Value follows. *)
+  Attribute* = 2;
+  (** The value of an attribute or the data of an instruction. It can take several events. *)
+  Value* = 3;
+  (** The attributes of the element are complete. No data. *)
+  StartContent* = 4;
+  (** Text between tags, also white space. It can take several events. A CDATA section is part of the text around it. *)
+  Text* = 5;
+  (** An element ends. The data is its name. Also for <a/>. *)
+  EndElement* = 6;
+  (** A comment. It can take several events. *)
+  Comment* = 7;
+  (** A processing instruction. The data is its target, and a Value follows. *)
+  Instruction* = 8;
+  (** There is a DOCTYPE. The data is its name. *)
+  DoctypeName* = 9;
+
+  (** The highest value of `depth` in Limits. *)
+  MaxDepth* = 1000;   (* LIMITS.md#deepest *)
+  (** The highest value of `attributes` in Limits. *)
+  MaxAttributes* = 1024;   (* LIMITS.md#attributes *)
+  (** The value of `depth` in a new Reader. *)
+  DefaultDepth* = 256;   (* LIMITS.md#defaults *)
+  (** The value of `attributes` in a new Reader. *)
+  DefaultAttributes* = 256;   (* LIMITS.md#defaults *)
+  (** The most bytes in one event, and so in a name. *)
+  Capacity* = 1024;   (* LIMITS.md#length-of-a-name *)
+  (** The most bytes for the names of all open elements and of the attributes of one tag together. *)
+  NamesSize* = 32768;   (* LIMITS.md#names-that-are-open *)
+
+  (* What the first bytes say about the encoding. *)
+  Undecided = 0; Eight = 1; BigEndian = 2; LittleEndian = 3; Ascii = 4; Latin = 5; Windows = 6;
+
+  (* Parts of the document. *)
+  Prolog = 0; AfterDoctype = 1; Content = 2; Epilog = 3;
+
+  (* States. *)
+  InText = 0; Less = 1; Bang = 2; Word = 3; StartName = 4; InTag = 5; Slash = 6; EmptyEnd = 7; EndName = 8;
+  AfterEndName = 9; AttributeName = 10; BeforeEquals = 11; BeforeQuote = 12; InValue = 13; Ampersand = 14;
+  Number = 15; EntityName = 16; CommentDash = 17; InComment = 18; InCdata = 19; Target = 20; AfterTarget = 21;
+  TargetEnd = 22; BeforeData = 23; InData = 24; Declaration = 25; NameOfDoctype = 26; InDoctype = 27;
+  BeforeLiteral = 28; InLiteral = 29;
+
+  (* The rest of a word whose first letter chose it. *)
+  Cdata = "CDATA["::bytes; DoctypeWord = "OCTYPE"::bytes; SystemWord = "YSTEM"::bytes; PublicWord = "UBLIC"::bytes;
+
+TYPE
+  (** What a document may cost. Start from `Defaults`: in a new Limits all numbers are 0, and that allows nothing.
+
+      `depth`: how many elements may be inside each other, up to MaxDepth. `attributes`: how many one element may have, up to
+      MaxAttributes. `doctype`: TRUE skips a DOCTYPE without declarations in brackets, and FALSE refuses every one. In both cases
+      nothing that it names is opened. `ignoreEncoding`: TRUE does not look at the encoding that the document declares. *)
+  Limits* = RECORD
+    depth*: INTEGER;
+    attributes*: INTEGER;
+    doctype*: BOOLEAN;
+    ignoreEncoding*: BOOLEAN
+  END;
+
+  (** What went wrong, and where. `code`: the status. `offset`: the place in bytes from 0 over all input, or -1. `line`, `column`:
+      the same place from 1, in characters, or 0. The Error of XML extends this one, so `GetError` fills that too, and `Explain` of
+      XML makes a sentence of it. *)
+  Error* = RECORD
+    code*: INTEGER;
+    offset*: INTEGER;
+    line*, column*: INTEGER;
+    reason: INTEGER                        (* Of XML.Status. *)
+  END;
+
+  (** One event. `kind`: StartElement, Attribute and so on. `offset`, `line`, `column`: where the item starts. `depth`: how many
+      elements are around it. `data`: its text in UTF-8, of which `count` bytes are used, and never cut inside a character. `last`:
+      FALSE if more of the same item follows in the next event, as with a text of more than Capacity bytes. *)
+  Event* = RECORD
+    kind*: INTEGER;
+    offset*, line*, column*: INTEGER;
+    depth*: INTEGER;
+    data*: ARRAY Capacity OF BYTE;
+    count*: INTEGER;
+    last*: BOOLEAN
+  END;
+
+  Place = RECORD offset, line, column: INTEGER END;
+
+  (** What reads one document. A new one is ready, with the limits of `Defaults`. It has about 50 KB, so it is better a variable of
+      the module than one of a procedure that calls itself. *)
+  Reader* = RECORD
+    limits: Limits; limited: BOOLEAN;      (* FALSE: Reset was never called, and Next sets the defaults. *)
+    error: Error;
+
+    (* Decoding. *)
+    encoding: INTEGER; carry: ARRAY 4 OF BYTE; held: INTEGER;   (* LIMITS.md#fixed-by-the-standard *)
+    next: Place;                           (* The first byte after those in carry. *)
+    origin: INTEGER;                       (* Where the document starts, after a byte order mark. *)
+    afterReturn: BOOLEAN;
+    c: INTEGER; at: Place; have: BOOLEAN;  (* A character that no step has used. *)
+
+    (* The machine. *)
+    state, back, part: INTEGER;            (* back: the state after a reference. *)
+    start: Place;                          (* Of the item in data. *)
+    mark: Place;                           (* Of the current markup or reference. *)
+    open: Place;                           (* Of the last < . *)
+    running: BOOLEAN;                      (* data is text whose end was not seen. *)
+    pending: INTEGER;                      (* Characters of a closing ]]>, --> or ?> seen so far. *)
+    described: BOOLEAN;                    (* There was a DOCTYPE. *)
+    spaced, public: BOOLEAN; quote: INTEGER;
+    word, index: INTEGER;
+    base, digits, number: INTEGER;
+    entity: ARRAY 4 OF BYTE; letters: INTEGER;   (* LIMITS.md#fixed-by-the-standard *)
+    emitted: BOOLEAN;
+    data: ARRAY Capacity OF BYTE; count: INTEGER;
+
+    (* names has the names of the open elements, and after them those of the attributes of the current
+       tag. starts[i] is where the name of element i starts, starts[depth] where the last one ends. *)
+    depth, attributes: INTEGER;
+    names: ARRAY NamesSize OF BYTE;
+    starts: ARRAY MaxDepth + 1 OF UINT32;
+    ends, hashes: ARRAY MaxAttributes OF UINT32
+  END;
+
+(** Set the limits of a new Reader: 256 elements inside each other, 256 attributes, and a DOCTYPE is skipped. *)
+PROCEDURE Defaults*(VAR limits: Limits);
+BEGIN
+  limits.depth := DefaultDepth; limits.attributes := DefaultAttributes;
+  limits.doctype := TRUE; limits.ignoreEncoding := FALSE
+END Defaults;
+
+(** Whether `depth` and `attributes` are in their ranges, so that `Reset` takes them. *)
+PROCEDURE Fits*(limits: Limits): BOOLEAN;
+RETURN (limits.depth >= 0) & (limits.depth <= MaxDepth) & (limits.attributes >= 0) & (limits.attributes <= MaxAttributes)
+END Fits;
+
+(** Start with a new document and these limits. InvalidRange if one of them is below 0 or over its highest value, and then `r` is
+    unchanged. *)
+PROCEDURE Reset*(VAR r: Reader; limits: Limits): INTEGER;
+VAR fresh: Reader; status: INTEGER;
+BEGIN
+  status := InvalidRange;
+  IF Fits(limits) THEN
+    fresh.limits := limits; fresh.limited := TRUE; r := fresh; status := Ok
+  END
+RETURN status
+END Reset;
+
+(** The failure that `Next` or `Finish` gave. With a variable of the type XML.Error, `XML.Explain` makes a sentence of it. Without a
+    failure `code` is Ok and `offset` is -1. *)
+PROCEDURE GetError*(r: Reader; VAR error: Error);
+BEGIN error := r.error; IF error.code = Ok THEN error.offset := -1 END
+END GetError;
+
+(** A number for what exactly was wrong, from which `XML.Explain` makes its sentence. The numbers can change in any release, so take
+    `code` of the Error to decide something. *)
+PROCEDURE ReasonOf*(error: Error): INTEGER;
+RETURN error.reason
+END ReasonOf;
+
+(*! Is it a text or a value? A long one comes in several events, and FALSE for all of them. This is for names. *)
+(** Whether the data of the event is exactly this text: `Is(e, "title"::bytes)`. *)
+PROCEDURE Is*(e: Event; text: ARRAY OF BYTE): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN
+  same := e.last & (e.count = LEN(text)); i := 0;
+  WHILE same & (i < e.count) DO same := e.data[i] = text[i]; INC(i) END
+RETURN same
+END Is;
+
+(* Only the first failure counts. *)
+PROCEDURE Fail(VAR r: Reader; status, reason: INTEGER; at: Place);
+BEGIN
+  IF r.error.code = Ok THEN
+    r.error.code := status; r.error.reason := reason;
+    r.error.offset := at.offset; r.error.line := at.line; r.error.column := at.column
+  END
+END Fail;
+
+(* ---- Characters ---- *)
+
+(* The scalar of a byte from 128 in windows-1252, or -1 for the five that have none. *)
+PROCEDURE FromWindows(b: INTEGER): INTEGER;
+VAR c: INTEGER;
+BEGIN
+  c := b;
+  IF b < 160 THEN
+    CASE b OF
+      128: c := 20ACH | 130: c := 201AH | 131: c := 192H | 132: c := 201EH | 133: c := 2026H | 134: c := 2020H | 135: c := 2021H
+    | 136: c := 2C6H | 137: c := 2030H | 138: c := 160H | 139: c := 2039H | 140: c := 152H | 142: c := 17DH
+    | 145: c := 2018H | 146: c := 2019H | 147: c := 201CH | 148: c := 201DH | 149: c := 2022H | 150: c := 2013H | 151: c := 2014H
+    | 152: c := 2DCH | 153: c := 2122H | 154: c := 161H | 155: c := 203AH | 156: c := 153H | 158: c := 17EH | 159: c := 178H
+    | 129, 141, 143, 144, 157: c := -1
+    END
+  END
+RETURN c
+END FromWindows;
+
+(* The scalar in carry, or -1 if it needs more bytes or is wrong. *)
+PROCEDURE Decode(VAR r: Reader; at: Place): INTEGER;
+VAR scalar, status, low: INTEGER; part: Bytes.Range;
+BEGIN
+  scalar := -1;
+  IF (r.encoding = BigEndian) OR (r.encoding = LittleEndian) THEN
+    IF ~ODD(r.held) THEN
+      scalar := 256 * r.carry[0] + r.carry[1]; low := 256 * r.carry[2] + r.carry[3];
+      IF r.encoding = LittleEndian THEN scalar := r.carry[0] + 256 * r.carry[1]; low := r.carry[2] + 256 * r.carry[3] END;
+      IF (scalar >= 0DC00H) & (scalar <= 0DFFFH) THEN scalar := -1; Fail(r, InvalidText, S.NoReason, at)
+      ELSIF (scalar >= 0D800H) & (scalar <= 0DBFFH) THEN
+        IF r.held = 2 THEN scalar := -1
+        ELSIF (low >= 0DC00H) & (low <= 0DFFFH) THEN scalar := 10000H + 400H * (scalar - 0D800H) + (low - 0DC00H)
+        ELSE scalar := -1; Fail(r, InvalidText, S.NoReason, at) END
+      END
+    END
+  ELSIF (r.carry[0] < 128) OR (r.encoding = Latin) THEN scalar := r.carry[0]
+  ELSIF r.encoding = Windows THEN scalar := FromWindows(r.carry[0]); IF scalar < 0 THEN Fail(r, InvalidText, S.NoReason, at) END
+  ELSE
+    part.start := 0; part.count := r.held; status := UTF8.Next(r.carry, part, scalar);
+    IF status # UTF8.Ok THEN scalar := -1 END;
+    IF (status # UTF8.Ok) & (status # UTF8.NeedMore) THEN Fail(r, InvalidText, S.NoReason, at)
+    ELSIF r.encoding = Ascii THEN Fail(r, InvalidText, S.NotASCII, at) END
+  END
+RETURN scalar
+END Decode;
+
+(* Take the next character into r.c. A line end of any form is one line feed. *)
+PROCEDURE Fetch(VAR r: Reader; src: ARRAY OF BYTE; VAR input: Bytes.Range): INTEGER;
+VAR status, c: INTEGER; at: Place;
+BEGIN
+  status := Ok;
+  WHILE ~r.have & (status = Ok) DO
+    at := r.next; DEC(at.offset, r.held); c := -1;
+    WHILE (c < 0) & (status = Ok) DO
+      IF input.count = 0 THEN status := NeedInput
+      ELSE
+        IF r.encoding = Undecided THEN
+          r.encoding := Eight;
+          IF src[input.start] = 0FEH THEN r.encoding := BigEndian
+          ELSIF src[input.start] = 0FFH THEN r.encoding := LittleEndian END
+        END;
+        r.carry[r.held] := src[input.start]; INC(r.held);
+        INC(input.start); DEC(input.count); INC(r.next.offset);
+        c := Decode(r, at); status := r.error.code
+      END
+    END;
+    IF status = Ok THEN
+      r.held := 0;
+      IF (c = 0FEFFH) & (at.offset = 0) THEN r.origin := r.next.offset
+      ELSIF (c = 10) & r.afterReturn THEN r.afterReturn := FALSE
+      ELSE
+        r.afterReturn := c = 13; r.have := TRUE; r.at := at;
+        IF (c = 13) OR (c = 10) THEN c := 10; INC(r.next.line); r.next.column := 1 ELSE INC(r.next.column) END;
+        r.c := c;
+        IF (c = 0) & (at.offset < 2) THEN Fail(r, Unsupported, S.NoMark, at)   (* LIMITS.md#fixed-by-the-standard *)
+        ELSIF ~C.IsChar(c) THEN Fail(r, InvalidCharacter, S.NoReason, at) END;
+        status := r.error.code
+      END
+    END
+  END
+RETURN status
+END Fetch;
+
+PROCEDURE Put(VAR r: Reader; scalar: INTEGER);
+BEGIN
+  IF scalar < 128 THEN r.data[r.count] := scalar; INC(r.count)
+  ELSE ASSERT(UTF8.Encode(r.data, r.count, scalar) = UTF8.Ok) END
+END Put;
+
+(* ---- Events ---- *)
+
+(* The character of this step is used again by the next one. *)
+PROCEDURE Again(VAR r: Reader; state: INTEGER);
+BEGIN r.have := TRUE; r.state := state
+END Again;
+
+PROCEDURE Emit(VAR r: Reader; VAR e: Event; kind: INTEGER; last: BOOLEAN);
+BEGIN
+  e.kind := kind; e.offset := r.start.offset; e.line := r.start.line; e.column := r.start.column;
+  e.depth := r.depth; e.count := r.count; e.last := last;
+  ASSERT(Bytes.Copy(r.data, 0, r.count, e.data, 0));
+  r.count := 0; r.emitted := TRUE
+END Emit;
+
+(* TRUE if data has room for the bytes. Otherwise it goes out as an event, and the step is repeated. *)
+PROCEDURE Room(VAR r: Reader; VAR e: Event; kind, bytes: INTEGER): BOOLEAN;
+VAR fits: BOOLEAN;
+BEGIN
+  fits := r.count + bytes <= Capacity;
+  IF ~fits THEN Emit(r, e, kind, FALSE); Again(r, r.state) END
+RETURN fits
+END Room;
+
+(* FALSE if text came before this markup. It goes out as an event, and the step is repeated. *)
+PROCEDURE Flushed(VAR r: Reader; VAR e: Event): BOOLEAN;
+VAR done: BOOLEAN;
+BEGIN
+  done := ~r.running;
+  IF done THEN r.start := r.open ELSE Emit(r, e, Text, TRUE); r.running := FALSE; Again(r, r.state) END
+RETURN done
+END Flushed;
+
+(* Add a character of text or of a value. *)
+PROCEDURE Add(VAR r: Reader; VAR e: Event; scalar: INTEGER; at: Place);
+VAR kind: INTEGER;
+BEGIN
+  kind := Value; IF (r.state = InText) OR (r.state # InValue) & (r.back = InText) THEN kind := Text END;
+  IF Room(r, e, kind, UTF8.Width(scalar)) THEN
+    IF (kind = Text) & ~r.running THEN r.running := TRUE; r.start := at END;
+    Put(r, scalar)
+  END
+END Add;
+
+(* ---- Names ---- *)
+
+(* TRUE while the name in data goes on. At its end, the character is left for the next step. *)
+PROCEDURE InName(VAR r: Reader): BOOLEAN;
+VAR in: BOOLEAN;
+BEGIN
+  in := C.IsNameStart(r.c) OR (r.count > 0) & C.IsNameChar(r.c);
+  IF in THEN
+    IF r.count + UTF8.Width(r.c) > Capacity THEN Fail(r, TooLarge, S.LongName, r.start) ELSE Put(r, r.c) END
+  ELSIF r.count = 0 THEN Fail(r, Syntax, S.WantName, r.at); in := TRUE END
+RETURN in
+END InName;
+
+(* Keep the name in data, from names[at] on. *)
+PROCEDURE Keep(VAR r: Reader; at: INTEGER): BOOLEAN;
+VAR fits: BOOLEAN;
+BEGIN
+  fits := at + r.count <= NamesSize;
+  IF fits THEN ASSERT(Bytes.Copy(r.data, 0, r.count, r.names, at)) ELSE Fail(r, TooLarge, S.LongNames, r.start) END
+RETURN fits
+END Keep;
+
+PROCEDURE IsKept(r: Reader; from, end: INTEGER): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN
+  same := end - from = r.count; i := 0;
+  WHILE same & (i < r.count) DO same := r.names[from + i] = r.data[i]; INC(i) END
+RETURN same
+END IsKept;
+
+PROCEDURE OpenElement(VAR r: Reader; VAR e: Event);
+VAR end: INTEGER;
+BEGIN
+  end := r.starts[r.depth] + r.count;
+  IF r.depth = r.limits.depth THEN Fail(r, TooLarge, S.TooDeep, r.start)
+  ELSIF Keep(r, r.starts[r.depth]) THEN
+    Emit(r, e, StartElement, TRUE); INC(r.depth); r.starts[r.depth] := end;
+    r.attributes := 0; r.part := Content; r.spaced := FALSE; Again(r, InTag)
+  END
+END OpenElement;
+
+PROCEDURE CloseElement(VAR r: Reader; VAR e: Event);
+BEGIN
+  DEC(r.depth); Emit(r, e, EndElement, TRUE); r.state := InText;
+  IF r.depth = 0 THEN r.part := Epilog END
+END CloseElement;
+
+(* The hash only saves time. Equal names have equal hashes. *)
+PROCEDURE OpenAttribute(VAR r: Reader; VAR e: Event);
+VAR i, from, end, hash: INTEGER; twice: BOOLEAN;
+BEGIN
+  hash := 0; FOR i := 0 TO r.count - 1 DO hash := (hash * 31 + r.data[i]) MOD 100000000H END;
+  from := r.starts[r.depth]; i := 0; twice := FALSE;
+  WHILE ~twice & (i < r.attributes) DO
+    end := r.ends[i]; twice := (r.hashes[i] = hash) & IsKept(r, from, end); from := end; INC(i)
+  END;
+  IF twice THEN Fail(r, Duplicate, S.NoReason, r.start)
+  ELSIF r.attributes = r.limits.attributes THEN Fail(r, TooLarge, S.ManyAttributes, r.start)
+  ELSIF Keep(r, from) THEN
+    r.ends[r.attributes] := from + r.count; r.hashes[r.attributes] := hash; INC(r.attributes);
+    Emit(r, e, Attribute, TRUE); Again(r, BeforeEquals)
+  END
+END OpenAttribute;
+
+(* ---- The XML declaration ---- *)
+
+(* data is everything between <?xml and ?>, with one blank for each run of white space. *)
+PROCEDURE DataIs(r: Reader; from: INTEGER; text: ARRAY OF BYTE): BOOLEAN;
+VAR i: INTEGER; same: BOOLEAN;
+BEGIN
+  same := from + LEN(text) <= r.count; i := 0;
+  WHILE same & (i < LEN(text)) DO same := r.data[from + i] = text[i]; INC(i) END
+RETURN same
+END DataIs;
+
+PROCEDURE SkipBlank(r: Reader; VAR at: INTEGER);
+BEGIN IF (at < r.count) & (r.data[at] = 32) THEN INC(at) END
+END SkipBlank;
+
+(* If the text at at is this name, take it with its value. ok turns FALSE if that is written wrongly. *)
+PROCEDURE TakePart(r: Reader; name: ARRAY OF BYTE; VAR at: INTEGER; VAR value: Bytes.Range; VAR ok: BOOLEAN): BOOLEAN;
+VAR found: BOOLEAN; quote: INTEGER;
+BEGIN
+  found := ok & DataIs(r, at, name);
+  IF found THEN
+    INC(at, LEN(name)); SkipBlank(r, at); ok := DataIs(r, at, "="::bytes); INC(at); SkipBlank(r, at);
+    ok := ok & (DataIs(r, at, "'"::bytes) OR DataIs(r, at, "\""::bytes));
+    IF ok THEN
+      quote := r.data[at]; INC(at); value.start := at;
+      WHILE (at < r.count) & (r.data[at] # quote) DO INC(at) END;
+      value.count := at - value.start; ok := at < r.count; INC(at)
+    END
+  END
+RETURN found
+END TakePart;
+
+(* Compare without case. text is in capitals. *)
+PROCEDURE Named(r: Reader; value: Bytes.Range; text: ARRAY OF BYTE): BOOLEAN;
+VAR i, b: INTEGER; same: BOOLEAN;
+BEGIN
+  same := value.count = LEN(text); i := 0;
+  WHILE same & (i < value.count) DO
+    b := r.data[value.start + i]; IF (b >= 97) & (b <= 122) THEN DEC(b, 32) END;
+    same := b = text[i]; INC(i)
+  END
+RETURN same
+END Named;
+
+PROCEDURE IsVersion(r: Reader; value: Bytes.Range): BOOLEAN;
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := (value.count >= 3) & DataIs(r, value.start, "1."::bytes);   (* LIMITS.md#fixed-by-the-standard *)
+  FOR i := value.start + 2 TO value.start + value.count - 1 DO ok := ok & (C.DigitOf(r.data[i], 10) >= 0) END
+RETURN ok
+END IsVersion;
+
+PROCEDURE IsEncodingName(r: Reader; value: Bytes.Range): BOOLEAN;
+VAR i, b: INTEGER; ok, letter: BOOLEAN;
+BEGIN
+  ok := value.count > 0;
+  FOR i := value.start TO value.start + value.count - 1 DO
+    b := r.data[i]; letter := (b >= 97) & (b <= 122) OR (b >= 65) & (b <= 90);
+    ok := ok & (letter OR (i > value.start) & ((C.DigitOf(b, 10) >= 0) OR (b = 46) OR (b = 95) OR (b = 45)))
+  END
+RETURN ok
+END IsEncodingName;
+
+(* What comes before the end of the declaration is read as UTF-8, and is ASCII in every declaration that is
+   correct. So the bytes can be UTF-8, ASCII, ISO-8859-1 or windows-1252, as declared. With a mark they are UTF-8
+   or UTF-16. ISO-8859-1 is not taken for windows-1252. *)
+PROCEDURE CheckEncoding(VAR r: Reader; value: Bytes.Range);
+VAR ascii, latin, windows, eight, sixteen: BOOLEAN;
+BEGIN
+  ascii := Named(r, value, "US-ASCII"::bytes) OR Named(r, value, "ASCII"::bytes);
+  latin := Named(r, value, "ISO-8859-1"::bytes) OR Named(r, value, "ISO_8859-1"::bytes) OR Named(r, value, "ISO8859-1"::bytes) OR
+           Named(r, value, "LATIN1"::bytes) OR Named(r, value, "LATIN-1"::bytes);
+  windows := Named(r, value, "WINDOWS-1252"::bytes) OR Named(r, value, "CP1252"::bytes);
+  eight := ascii OR latin OR windows OR Named(r, value, "UTF-8"::bytes) OR Named(r, value, "UTF8"::bytes);
+  sixteen := Named(r, value, "UTF-16"::bytes) OR Named(r, value, "UTF-16BE"::bytes) OR Named(r, value, "UTF-16LE"::bytes);
+  IF r.limits.ignoreEncoding THEN
+  ELSIF ~eight & ~sixteen THEN Fail(r, Unsupported, S.OtherEncoding, r.start)
+  ELSIF (eight # (r.encoding = Eight)) OR (latin OR windows) & (r.origin > 0) OR Named(r, value, "UTF-16BE"::bytes) & (r.encoding # BigEndian) OR
+        Named(r, value, "UTF-16LE"::bytes) & (r.encoding # LittleEndian) THEN
+    Fail(r, Unsupported, S.WrongEncoding, r.start)
+  ELSIF ascii THEN r.encoding := Ascii
+  ELSIF latin THEN r.encoding := Latin
+  ELSIF windows THEN r.encoding := Windows END
+END CheckEncoding;
+
+PROCEDURE CheckDeclaration(VAR r: Reader);
+VAR at: INTEGER; ok, encoded: BOOLEAN; value, encoding: Bytes.Range;
+BEGIN
+  at := 0; ok := TRUE; encoded := FALSE;
+  ok := TakePart(r, " version"::bytes, at, value, ok) & ok & IsVersion(r, value);
+  IF TakePart(r, " encoding"::bytes, at, encoding, ok) THEN encoded := TRUE; ok := ok & IsEncodingName(r, encoding) END;
+  IF TakePart(r, " standalone"::bytes, at, value, ok) THEN
+    ok := ok & ((value.count = 3) & DataIs(r, value.start, "yes"::bytes) OR (value.count = 2) & DataIs(r, value.start, "no"::bytes))
+  END;
+  SkipBlank(r, at);
+  IF ~ok OR (at # r.count) THEN Fail(r, Syntax, S.BadDeclaration, r.start)
+  ELSIF encoded THEN CheckEncoding(r, encoding) END;
+  r.count := 0; r.state := InText
+END CheckDeclaration;
+
+(* ---- Steps ---- *)
+
+(* The place some ASCII characters of the same line before this one. *)
+PROCEDURE GoBack(r: Reader; characters: INTEGER; VAR place: Place);
+BEGIN
+  place := r.at; DEC(place.column, characters); DEC(place.offset, characters);
+  IF (r.encoding = BigEndian) OR (r.encoding = LittleEndian) THEN DEC(place.offset, characters) END
+END GoBack;
+
+PROCEDURE StepText(VAR r: Reader; VAR e: Event);
+BEGIN
+  IF r.c = ORD("<") THEN r.open := r.at; r.mark := r.at; r.pending := 0; r.state := Less
+  ELSIF r.part # Content THEN
+    IF C.IsSpace(r.c) THEN
+    ELSIF r.part = Epilog THEN Fail(r, Syntax, S.AfterRoot, r.at)
+    ELSE Fail(r, Syntax, S.WantRoot, r.at) END
+  ELSIF r.c = ORD("&") THEN r.mark := r.at; r.pending := 0; r.back := InText; r.state := Ampersand
+  ELSIF (r.c = ORD(">")) & (r.pending = 2) THEN GoBack(r, 2, r.mark); Fail(r, Syntax, S.CloseCdata, r.mark)
+  ELSE
+    Add(r, e, r.c, r.at);
+    IF ~r.have THEN
+      IF r.c # ORD("]") THEN r.pending := 0
+      ELSIF r.pending < 2 THEN INC(r.pending) END   (* LIMITS.md#fixed-by-the-standard *)
+    END
+  END
+END StepText;
+
+PROCEDURE StepLess(VAR r: Reader; VAR e: Event);
+BEGIN
+  IF r.c = ORD("!") THEN r.state := Bang
+  ELSIF r.c = ORD("?") THEN IF Flushed(r, e) THEN r.state := Target END
+  ELSIF r.c = ORD("/") THEN
+    IF r.part # Content THEN Fail(r, Syntax, S.StrayEnd, r.open) ELSIF Flushed(r, e) THEN r.state := EndName END
+  ELSIF ~C.IsNameStart(r.c) THEN Fail(r, Syntax, S.WantName, r.at)
+  ELSIF r.part = Epilog THEN Fail(r, Syntax, S.SecondRoot, r.open)
+  ELSIF Flushed(r, e) THEN Again(r, StartName) END
+END StepLess;
+
+PROCEDURE Expect(VAR r: Reader; word: INTEGER);
+BEGIN r.word := word; r.index := 0; r.state := Word
+END Expect;
+
+PROCEDURE StepBang(VAR r: Reader; VAR e: Event);
+BEGIN
+  IF r.c = ORD("-") THEN IF Flushed(r, e) THEN r.state := CommentDash END
+  ELSIF (r.c = ORD("[")) & (r.part = Content) THEN Expect(r, 0)
+  ELSIF r.c = ORD("D") THEN Expect(r, 1)
+  ELSE Fail(r, Syntax, S.BadMarkup, r.open) END
+END StepBang;
+
+PROCEDURE Letter(word, index: INTEGER; VAR last: BOOLEAN): INTEGER;
+VAR b: INTEGER;
+BEGIN
+  CASE word OF
+    0: b := Cdata[index]; last := index = LEN(Cdata) - 1
+  | 1: b := DoctypeWord[index]; last := index = LEN(DoctypeWord) - 1
+  | 2: b := SystemWord[index]; last := index = LEN(SystemWord) - 1
+  | 3: b := PublicWord[index]; last := index = LEN(PublicWord) - 1
+  END
+RETURN b
+END Letter;
+
+PROCEDURE StepWord(VAR r: Reader);
+VAR last: BOOLEAN;
+BEGIN
+  IF r.c # Letter(r.word, r.index, last) THEN
+    IF r.word < 2 THEN Fail(r, Syntax, S.BadMarkup, r.open) ELSE Fail(r, Syntax, S.BadDoctype, r.at) END   (* LIMITS.md#fixed-by-the-standard *)
+  ELSIF ~last THEN INC(r.index)
+  ELSIF r.word = 0 THEN r.pending := 0; r.state := InCdata
+  ELSIF r.word = 1 THEN
+    IF ~r.limits.doctype THEN Fail(r, Doctype, S.NoReason, r.open)
+    ELSIF r.part # Prolog THEN Fail(r, Syntax, S.LateDoctype, r.open)
+    ELSE r.described := TRUE; r.start := r.open; r.spaced := FALSE; r.state := NameOfDoctype END
+  ELSE r.public := r.word = 3; r.spaced := FALSE; r.state := BeforeLiteral END
+END StepWord;
+
+PROCEDURE StepTag(VAR r: Reader; VAR e: Event);
+BEGIN
+  IF C.IsSpace(r.c) THEN r.spaced := TRUE
+  ELSIF r.c = ORD(">") THEN r.start := r.at; Emit(r, e, StartContent, TRUE); r.state := InText
+  ELSIF r.c = ORD("/") THEN r.start := r.at; r.state := Slash
+  ELSIF ~C.IsNameStart(r.c) THEN Fail(r, Syntax, S.WantAttribute, r.at)
+  ELSIF ~r.spaced THEN Fail(r, Syntax, S.WantSpace, r.at)
+  ELSE r.start := r.at; Again(r, AttributeName) END
+END StepTag;
+
+(* This step needs no character. *)
+PROCEDURE StepEmptyEnd(VAR r: Reader; VAR e: Event);
+VAR from: INTEGER;
+BEGIN
+  from := r.starts[r.depth - 1]; r.count := r.starts[r.depth] - from;
+  ASSERT(Bytes.Copy(r.names, from, r.count, r.data, 0)); CloseElement(r, e)
+END StepEmptyEnd;
+
+PROCEDURE StepValue(VAR r: Reader; VAR e: Event);
+BEGIN
+  IF r.c = r.quote THEN Emit(r, e, Value, TRUE); r.spaced := FALSE; r.state := InTag
+  ELSIF r.c = ORD("<") THEN Fail(r, Syntax, S.LessInValue, r.at)
+  ELSIF r.c = ORD("&") THEN r.mark := r.at; r.back := InValue; r.state := Ampersand
+  ELSIF C.IsSpace(r.c) THEN Add(r, e, 32, r.at)
+  ELSE Add(r, e, r.c, r.at) END
+END StepValue;
+
+(* Add the character that a reference stands for. *)
+PROCEDURE Refer(VAR r: Reader; VAR e: Event; scalar: INTEGER);
+BEGIN
+  IF ~C.IsChar(scalar) THEN Fail(r, InvalidCharacter, S.BadScalar, r.mark)
+  ELSE Add(r, e, scalar, r.mark); IF ~r.have THEN r.state := r.back END END
+END Refer;
+
+PROCEDURE StepNumber(VAR r: Reader; VAR e: Event);
+VAR digit: INTEGER;
+BEGIN
+  digit := C.DigitOf(r.c, r.base);
+  IF digit >= 0 THEN
+    INC(r.digits); r.number := r.base * r.number + digit; IF r.number > 110000H THEN r.number := 110000H END   (* LIMITS.md#fixed-by-the-standard *)
+  ELSIF (r.c = ORD("x")) & (r.digits = 0) & (r.base = 10) THEN r.base := 16
+  ELSIF (r.c = ORD(";")) & (r.digits > 0) THEN Refer(r, e, r.number)
+  ELSE Fail(r, Syntax, S.BadReference, r.mark) END
+END StepNumber;
+
+(* Only the five names that XML itself defines. *)
+PROCEDURE Entity(r: Reader): INTEGER;
+VAR scalar, a, b, c, d: INTEGER;
+BEGIN
+  scalar := -1; a := r.entity[0]; b := r.entity[1]; c := r.entity[2]; d := r.entity[3];
+  IF (r.letters = 2) & (b = ORD("t")) THEN
+    IF a = ORD("l") THEN scalar := ORD("<") ELSIF a = ORD("g") THEN scalar := ORD(">") END
+  ELSIF (r.letters = 3) & (a = ORD("a")) & (b = ORD("m")) & (c = ORD("p")) THEN scalar := ORD("&")
+  ELSIF (r.letters = 4) & (a = ORD("a")) & (b = ORD("p")) & (c = ORD("o")) & (d = ORD("s")) THEN scalar := ORD("'")
+  ELSIF (r.letters = 4) & (a = ORD("q")) & (b = ORD("u")) & (c = ORD("o")) & (d = ORD("t")) THEN scalar := ORD("\"") END
+RETURN scalar
+END Entity;
+
+PROCEDURE StepEntity(VAR r: Reader; VAR e: Event);
+VAR scalar: INTEGER;
+BEGIN
+  IF C.IsNameChar(r.c) THEN
+    IF r.letters < 4 THEN IF r.c < 128 THEN r.entity[r.letters] := r.c ELSE r.entity[r.letters] := 0 END END;   (* LIMITS.md#fixed-by-the-standard *)
+    INC(r.letters)
+  ELSIF r.c = ORD(";") THEN
+    scalar := Entity(r);
+    IF scalar < 0 THEN IF r.described THEN Fail(r, UnknownEntity, S.OnlyInDTD, r.mark) ELSE Fail(r, UnknownEntity, S.NoReason, r.mark) END
+    ELSE Refer(r, e, scalar) END
+  ELSE Fail(r, Syntax, S.BareAmpersand, r.mark) END
+END StepEntity;
+
+(* pending counts the characters of the end mark. If it does not follow, they are data. *)
+PROCEDURE StepComment(VAR r: Reader; VAR e: Event);
+BEGIN
+  IF r.pending = 2 THEN
+    IF r.c = ORD(">") THEN Emit(r, e, Comment, TRUE); r.pending := 0; r.state := InText ELSE Fail(r, Syntax, S.Dashes, r.mark) END
+  ELSIF r.c = ORD("-") THEN IF r.pending = 0 THEN r.mark := r.at END; INC(r.pending)
+  ELSIF Room(r, e, Comment, r.pending + UTF8.Width(r.c)) THEN
+    IF r.pending = 1 THEN Put(r, ORD("-")); r.pending := 0 END;
+    Put(r, r.c)
+  END
+END StepComment;
+
+PROCEDURE StepCdata(VAR r: Reader; VAR e: Event);
+BEGIN
+  IF (r.c = ORD("]")) & (r.pending < 2) THEN INC(r.pending)   (* LIMITS.md#fixed-by-the-standard *)
+  ELSIF (r.c = ORD(">")) & (r.pending = 2) THEN r.pending := 0; r.state := InText
+  ELSIF Room(r, e, Text, r.pending + UTF8.Width(r.c)) THEN
+    IF ~r.running THEN r.running := TRUE; GoBack(r, r.pending, r.start) END;
+    IF r.c = ORD("]") THEN Put(r, r.c)                      (* the last two may still end the section *)
+    ELSE WHILE r.pending > 0 DO Put(r, ORD("]")); DEC(r.pending) END; Put(r, r.c) END
+  END
+END StepCdata;
+
+(* The target is complete. The name xml is only for the declaration at the very start. *)
+PROCEDURE EndTarget(VAR r: Reader; VAR e: Event);
+BEGIN
+  IF (r.count = 3) & ((r.data[0] = 88) OR (r.data[0] = 120)) & ((r.data[1] = 77) OR (r.data[1] = 109)) &
+     ((r.data[2] = 76) OR (r.data[2] = 108)) THEN
+    IF ~DataIs(r, 0, "xml"::bytes) THEN Fail(r, Syntax, S.ReservedTarget, r.start)
+    ELSIF r.start.offset # r.origin THEN Fail(r, Syntax, S.LateDeclaration, r.start)
+    ELSE r.count := 0; r.pending := 0; Again(r, Declaration) END
+  ELSE Emit(r, e, Instruction, TRUE); Again(r, AfterTarget) END
+END EndTarget;
+
+PROCEDURE StepDeclaration(VAR r: Reader);
+BEGIN
+  IF (r.c = ORD(">")) & (r.pending = 1) THEN DEC(r.count); CheckDeclaration(r)
+  ELSIF r.count + 4 > Capacity THEN Fail(r, TooLarge, S.LongDeclaration, r.start)
+  ELSIF r.c = ORD("<") THEN Fail(r, Syntax, S.BadDeclaration, r.start)
+  ELSE
+    r.pending := 0; IF r.c = ORD("?") THEN r.pending := 1 END;
+    IF ~C.IsSpace(r.c) THEN Put(r, r.c)
+    ELSIF (r.count = 0) OR (r.data[r.count - 1] # 32) THEN Put(r, 32) END
+  END
+END StepDeclaration;
+
+PROCEDURE StepData(VAR r: Reader; VAR e: Event);
+BEGIN
+  IF (r.c = ORD("?")) & (r.pending = 0) THEN r.pending := 1
+  ELSIF (r.c = ORD(">")) & (r.pending = 1) THEN Emit(r, e, Value, TRUE); r.pending := 0; r.state := InText
+  ELSIF Room(r, e, Value, r.pending + UTF8.Width(r.c)) THEN
+    IF r.pending = 1 THEN Put(r, ORD("?")) END;
+    IF r.c # ORD("?") THEN Put(r, r.c); r.pending := 0 END
+  END
+END StepData;
+
+(* After the name of a DOCTYPE, and after its external identifier. That is never looked at. *)
+PROCEDURE StepDoctype(VAR r: Reader);
+BEGIN
+  IF C.IsSpace(r.c) THEN r.spaced := TRUE
+  ELSIF r.c = ORD(">") THEN r.part := AfterDoctype; r.state := InText
+  ELSIF r.c = ORD("[") THEN Fail(r, Doctype, S.Subset, r.at)
+  ELSIF r.spaced & (r.quote = 0) & (r.c = ORD("S")) THEN Expect(r, 2)
+  ELSIF r.spaced & (r.quote = 0) & (r.c = ORD("P")) THEN Expect(r, 3)
+  ELSE Fail(r, Syntax, S.BadDoctype, r.at) END
+END StepDoctype;
+
+(* Production 13, PubidChar. *)
+PROCEDURE IsPublic(c: INTEGER): BOOLEAN;
+RETURN (c = 32) OR (c = 10) OR (c >= 97) & (c <= 122) OR (c >= 63) & (c <= 90) OR (c >= 39) & (c <= 59) OR
+       (c = 33) OR (c = 35) OR (c = 36) OR (c = 37) OR (c = 61) OR (c = 95)
+END IsPublic;
+
+PROCEDURE StepLiteral(VAR r: Reader);
+BEGIN
+  IF r.c = r.quote THEN
+    r.spaced := FALSE;
+    IF r.public THEN r.public := FALSE; r.state := BeforeLiteral ELSE r.state := InDoctype END
+  ELSIF r.public & ~IsPublic(r.c) THEN Fail(r, Syntax, S.BadDoctype, r.at) END
+END StepLiteral;
+
+PROCEDURE Step(VAR r: Reader; VAR e: Event);
+BEGIN
+  r.have := FALSE;
+  CASE r.state OF
+    InText: StepText(r, e)
+  | Less: StepLess(r, e)
+  | Bang: StepBang(r, e)
+  | Word: StepWord(r)
+  | StartName: IF ~InName(r) THEN OpenElement(r, e) END
+  | InTag: StepTag(r, e)
+  | Slash:
+      IF r.c = ORD(">") THEN Emit(r, e, StartContent, TRUE); r.state := EmptyEnd ELSE Fail(r, Syntax, S.WantGreater, r.at) END
+  | EndName:
+      IF ~InName(r) THEN
+        IF IsKept(r, r.starts[r.depth - 1], r.starts[r.depth]) THEN Again(r, AfterEndName)
+        ELSE Fail(r, Syntax, S.Mismatch, r.start) END
+      END
+  | AfterEndName:
+      IF r.c = ORD(">") THEN CloseElement(r, e) ELSIF ~C.IsSpace(r.c) THEN Fail(r, Syntax, S.WantGreater, r.at) END
+  | AttributeName: IF ~InName(r) THEN OpenAttribute(r, e) END
+  | BeforeEquals:
+      IF r.c = ORD("=") THEN r.state := BeforeQuote ELSIF ~C.IsSpace(r.c) THEN Fail(r, Syntax, S.WantEquals, r.at) END
+  | BeforeQuote:
+      IF (r.c = ORD("\"")) OR (r.c = ORD("'")) THEN r.quote := r.c; r.start := r.at; r.state := InValue
+      ELSIF ~C.IsSpace(r.c) THEN Fail(r, Syntax, S.WantQuote, r.at) END
+  | InValue: StepValue(r, e)
+  | Ampersand:
+      IF r.c = ORD("#") THEN r.base := 10; r.digits := 0; r.number := 0; r.state := Number
+      ELSIF C.IsNameStart(r.c) THEN r.letters := 0; Again(r, EntityName)
+      ELSE Fail(r, Syntax, S.BareAmpersand, r.mark) END
+  | Number: StepNumber(r, e)
+  | EntityName: StepEntity(r, e)
+  | CommentDash: IF r.c = ORD("-") THEN r.pending := 0; r.state := InComment ELSE Fail(r, Syntax, S.BadMarkup, r.open) END
+  | InComment: StepComment(r, e)
+  | InCdata: StepCdata(r, e)
+  | Target: IF ~InName(r) THEN EndTarget(r, e) END
+  | AfterTarget:
+      r.start := r.at;
+      IF C.IsSpace(r.c) THEN r.state := BeforeData
+      ELSIF r.c = ORD("?") THEN r.state := TargetEnd
+      ELSE Fail(r, Syntax, S.BadTarget, r.at) END
+  | TargetEnd: IF r.c = ORD(">") THEN Emit(r, e, Value, TRUE); r.state := InText ELSE Fail(r, Syntax, S.BadTarget, r.at) END
+  | BeforeData: IF ~C.IsSpace(r.c) THEN r.start := r.at; r.pending := 0; Again(r, InData) END
+  | InData: StepData(r, e)
+  | Declaration: StepDeclaration(r)
+  | NameOfDoctype:
+      IF ~r.spaced THEN IF C.IsSpace(r.c) THEN r.spaced := TRUE ELSE Fail(r, Syntax, S.BadDoctype, r.at) END
+      ELSIF (r.count = 0) & C.IsSpace(r.c) THEN
+      ELSIF ~InName(r) THEN Emit(r, e, DoctypeName, TRUE); r.spaced := FALSE; r.quote := 0; Again(r, InDoctype) END
+  | InDoctype: StepDoctype(r)
+  | BeforeLiteral:
+      IF C.IsSpace(r.c) THEN r.spaced := TRUE
+      ELSIF r.spaced & ((r.c = ORD("\"")) OR (r.c = ORD("'"))) THEN r.quote := r.c; r.state := InLiteral
+      ELSE Fail(r, Syntax, S.BadDoctype, r.at) END
+  | InLiteral: StepLiteral(r)
+  END
+END Step;
+
+(*! Is this a loop? Go on until the status is not Ok. NeedInput then asks for the next piece, and everything else is a failure. *)
+(** The next event, from the part of `src` that `input` describes. `input` is moved on past what was used.
+
+    NeedInput: all of `input` was used, and the next event is not complete. Give the next piece, or call `Finish`. `event` changes
+    only on Ok. After any other status but InvalidRange the reader has failed, and gives the same status until `Reset`. *)
+PROCEDURE Next*(VAR r: Reader; src: ARRAY OF BYTE; VAR input: Bytes.Range; VAR event: Event): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF r.error.code # Ok THEN status := r.error.code
+  ELSIF ~Bytes.ValidRange(LEN(src), input.start, input.count) THEN status := InvalidRange
+  ELSE
+    IF ~r.limited THEN Defaults(r.limits); r.limited := TRUE END;
+    IF r.next.line = 0 THEN r.next.line := 1; r.next.column := 1 END;
+    status := Ok; r.emitted := FALSE;
+    WHILE ~r.emitted & (status = Ok) DO
+      IF r.state = EmptyEnd THEN StepEmptyEnd(r, event)
+      ELSE
+        status := Fetch(r, src, input);
+        IF status = Ok THEN Step(r, event); status := r.error.code END
+      END
+    END
+  END
+RETURN status
+END Next;
+
+(** Say that there is no more input, after `Next` gave NeedInput. Ok if the document is complete, and Truncated if it is not. A
+    document that is only a beginning, such as <a>, gives no failure before this call. InvalidState if `Next` still has an event. *)
+PROCEDURE Finish*(VAR r: Reader): INTEGER;
+VAR status: INTEGER; at: Place;
+BEGIN
+  IF r.error.code # Ok THEN status := r.error.code
+  ELSIF r.have OR (r.state = EmptyEnd) THEN status := InvalidState
+  ELSIF (r.state = InText) & (r.part = Epilog) & (r.held = 0) THEN status := Ok
+  ELSE
+    at := r.next; IF at.line = 0 THEN at.line := 1; at.column := 1 END;
+    IF r.held > 0 THEN Fail(r, Truncated, S.CutCharacter, at)
+    ELSIF r.state # InText THEN Fail(r, Truncated, S.NeverClosed, r.open)
+    ELSIF r.part = Content THEN Fail(r, Truncated, S.MissingEnd, at)
+    ELSE Fail(r, Truncated, S.MissingRoot, at) END;
+    status := Truncated
+  END
+RETURN status
+END Finish;
+END XML.Reader.

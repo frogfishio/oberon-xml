@@ -1,0 +1,22 @@
+MODULE Main;
+IMPORT XML, C := IO.Console;
+
+CONST Feed = """
+  <rss><channel>
+    <item id="1"><title>Frogs &amp; Fish</title></item>
+    <item id="2"><title>The pond</title></item>
+  </channel></rss>
+  """;
+
+PROCEDURE main(): INTEGER;
+VAR doc, item: XML.Node; err: XML.Error; i, ignored: INTEGER;
+BEGIN
+  IF XML.Parse(Feed, doc, err) # XML.Ok THEN              (* or LoadFile("feed.xml", doc, err) *)
+    ignored := C.PrintLine(XML.Explain(err))
+  END;
+  i := 0;
+  WHILE XML.NextElement(doc, "rss/channel/item", i, item) DO
+    ignored := C.PrintLine(XML.AttributeOr(item, "id", "?") + ": " + XML.TextOr(item, "title", "untitled"))
+  END
+RETURN err.code END main;
+END Main.

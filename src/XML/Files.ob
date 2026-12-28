@@ -1,0 +1,34 @@
+MODULE XML;
+(* The calls with a file. *)
+IMPORT S := XML.Status, Files := IO.Files, IO;
+
+(** Read a file as `LoadFile` does, but with your own limits. InvalidRange if one of them is below 0 or over its highest value.
+    `doc` changes only on Ok. `err` is always set. *)
+PROCEDURE LoadFileWithin*(path: STRING; limits: Limits; VAR doc: Node; VAR err: Error): INTEGER;
+VAR data: BYTES; report: Files.Report; status: INTEGER;
+BEGIN
+  err.name := path;
+  IF ~Fits(limits) THEN Refuse(err, InvalidRange, S.NoReason); status := InvalidRange
+  ELSIF Files.ReadAll(path, limits.bytes, data, report) = IO.Ok THEN status := Run(data, limits, doc, err); err.path := ""
+  ELSE
+    CASE report.reason OF
+      Files.Missing: Refuse(err, FileMissing, S.NoReason)
+    | Files.TooLarge: Refuse(err, TooLarge, S.ManyBytes)
+    | Files.NoMemory: Refuse(err, NoSpace, S.NoReason)
+    | Files.Denied: Refuse(err, CannotRead, S.Denied)
+    | Files.IsDirectory: Refuse(err, CannotRead, S.IsDirectory)
+    | Files.InvalidPath: Refuse(err, CannotRead, S.BadPath)
+    ELSE Refuse(err, CannotRead, S.NoReason) END;
+    status := err.code
+  END
+RETURN status
+END LoadFileWithin;
+
+(** Read an XML file, with the limits of `Defaults` and the encodings of `ParseBytes`. `doc` changes only on Ok, so it is safe to
+    load again into the same variable. `err` is always set. *)
+PROCEDURE LoadFile*(path: STRING; VAR doc: Node; VAR err: Error): INTEGER;
+VAR limits: Limits;
+BEGIN Defaults(limits)
+RETURN LoadFileWithin(path, limits, doc, err)
+END LoadFile;
+END XML.

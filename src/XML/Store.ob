@@ -1,0 +1,284 @@
+MODULE XML;
+(* Memory that grows. A document can have millions of nodes, and one block of the
+   heap for each would cost far more time than reading it. So the nodes are bytes in
+   a few large blocks, and what refers to a node has its number. *)
+IMPORT Bytes, Math, Managed := Bytes.Managed, Strings := Text, UTF8 := Text.UTF8;
+
+CONST
+  (* The fields of an entry of Names. Number 0 stands for none. *)
+  GroupAt = 0;                             (* Names of different groups are different. *)
+  StartAt = 4; CountAt = 8;                (* The name in the text. *)
+  CurrentAt = 12;                          (* What the name stands for now. *)
+  LeftAt = 16; RightAt = 20; LevelAt = 24;
+
+TYPE
+  (* Bytes, one after the other. *)
+  Gather = RECORD done: BYTES; block: ARRAY 256 OF BYTE; used: INTEGER END;   (* LIMITS.md#blocks-for-copying *)
+
+  (* Items of NodeSize bytes with fields of four bytes, by their number from 0. The first few need no heap. None is cut by the
+     end of a block. *)
+  Block = POINTER TO BlockRecord;
+  BlockRecord = RECORD data: ARRAY 1600 * NodeSize OF BYTE END;   (* LIMITS.md#one-gibibyte *)
+  Table = POINTER TO TableRecord;
+  TableRecord = RECORD blocks: ARRAY 1024 OF Block END;   (* LIMITS.md#one-gibibyte *)
+  Store = RECORD
+    count: INTEGER;                        (* Items. *)
+    first: ARRAY 64 * NodeSize OF BYTE; tables: ARRAY 512 OF Table   (* LIMITS.md#one-gibibyte LIMITS.md#blocks-for-copying *)
+  END;
+
+  (* Names, and the text that they are parts of, in an AA tree. The balance keeps a search short for any order of names, so that a
+     hostile document cannot make it slow. *)
+  Names = RECORD text: Gather; entries: Store; root: INTEGER END;
+
+(* ---- Bytes ---- *)
+
+(* Hand over the only reference, so that + can extend it in place. *)
+PROCEDURE Take(VAR data: BYTES): BYTES;
+VAR result, empty: BYTES;
+BEGIN result := data; data := empty
+RETURN result
+END Take;
+
+PROCEDURE Flush(VAR g: Gather);
+BEGIN g.done := Take(g.done) + BYTES(g.block); g.used := 0
+END Flush;
+
+PROCEDURE PutByte(VAR g: Gather; b: INTEGER);
+BEGIN IF g.used = LEN(g.block) THEN Flush(g) END; g.block[g.used] := b; INC(g.used)
+END PutByte;
+
+(* So many were put. *)
+PROCEDURE Size(g: Gather): INTEGER;
+RETURN LEN(g.done) + g.used
+END Size;
+
+(* The bytes of an event, or of any other array. *)
+PROCEDURE PutArray(VAR g: Gather; data: ARRAY OF BYTE; count: INTEGER);
+VAR start, n: INTEGER;
+BEGIN
+  start := 0;
+  WHILE start < count DO
+    IF g.used = LEN(g.block) THEN Flush(g) END;
+    n := Math.Min(count - start, LEN(g.block) - g.used); ASSERT(Bytes.Copy(data, start, n, g.block, g.used)); INC(g.used, n); INC(start, n)
+  END
+END PutArray;
+
+(* A loop of its own over two arrays is much faster than one over fields. *)
+PROCEDURE Fill(data: BYTES; from, count: INTEGER; VAR block: ARRAY OF BYTE; at: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO count - 1 DO block[at + i] := data[from + i] END
+END Fill;
+
+PROCEDURE PutPart(VAR g: Gather; data: BYTES; start, count: INTEGER);
+VAR n: INTEGER;
+BEGIN
+  WHILE count > 0 DO
+    IF g.used = LEN(g.block) THEN Flush(g) END;
+    n := Math.Min(count, LEN(g.block) - g.used); Fill(data, start, n, g.block, g.used); INC(g.used, n); INC(start, n); DEC(count, n)
+  END
+END PutPart;
+
+PROCEDURE Gathered(VAR g: Gather): BYTES;
+VAR rest: BYTES;
+BEGIN
+  ASSERT(Managed.Freeze(g.block, g.used, rest) = Managed.Ok); g.used := 0;
+  IF LEN(g.done) > 0 THEN rest := Take(g.done) + rest END
+RETURN rest
+END Gathered;
+
+PROCEDURE PutScalar(VAR g: Gather; scalar: INTEGER);
+VAR code: ARRAY 4 OF BYTE; n, i: INTEGER;   (* LIMITS.md#fixed-by-the-standard *)
+BEGIN
+  IF scalar < 128 THEN PutByte(g, scalar)
+  ELSE n := 0; ASSERT(UTF8.Encode(code, n, scalar) = UTF8.Ok); FOR i := 0 TO n - 1 DO PutByte(g, code[i]) END END
+END PutScalar;
+
+PROCEDURE PutWords(VAR g: Gather; s: STRING);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(s) - 1 DO PutScalar(g, ORD(s[i])) END
+END PutWords;
+
+PROCEDURE Encoded(s: STRING): BYTES;
+VAR g: Gather;
+BEGIN PutWords(g, s)
+RETURN Gathered(g)
+END Encoded;
+
+(* Add the text of valid UTF-8 to s. *)
+PROCEDURE AddPart(data: BYTES; start, count: INTEGER; VAR block: ARRAY OF BYTE; VAR s: STRING);
+VAR part: Bytes.Range; piece: STRING; at, end: INTEGER;
+BEGIN
+  end := start + count;
+  WHILE start < end DO
+    part.start := 0; part.count := end - start;
+    IF part.count > LEN(block) THEN
+      part.count := LEN(block);
+      WHILE data[start + part.count] DIV 64 = 2 DO DEC(part.count) END      (* not inside a character *)
+    END;
+    Fill(data, start, part.count, block, 0); ASSERT(Strings.DecodeField(block, part, piece, at) = UTF8.Ok);
+    IF LEN(s) = 0 THEN s := piece ELSE s := s + piece END; INC(start, part.count)
+  END
+END AddPart;
+
+PROCEDURE AddLong(data: BYTES; start, count: INTEGER; VAR s: STRING);
+VAR block: ARRAY 4096 OF BYTE;   (* LIMITS.md#blocks-for-copying *)
+BEGIN AddPart(data, start, count, block, s)
+END AddLong;
+
+PROCEDURE AddDecoded(data: BYTES; start, count: INTEGER; VAR s: STRING);
+VAR block: ARRAY 64 OF BYTE;   (* LIMITS.md#blocks-for-copying *)
+BEGIN IF count <= LEN(block) THEN AddPart(data, start, count, block, s) ELSE AddLong(data, start, count, s) END
+END AddDecoded;
+
+PROCEDURE Decoded(data: BYTES; start, count: INTEGER): STRING;
+VAR s: STRING;
+BEGIN AddDecoded(data, start, count, s)
+RETURN s
+END Decoded;
+
+(* ---- Items ---- *)
+
+PROCEDURE SetIn(VAR block: ARRAY OF BYTE; at, value: INTEGER);
+BEGIN
+  block[at] := value MOD 256; block[at + 1] := value DIV 256 MOD 256; block[at + 2] := value DIV 10000H MOD 256;
+  block[at + 3] := value DIV 1000000H MOD 256
+END SetIn;
+
+PROCEDURE GetIn(block: ARRAY OF BYTE; at: INTEGER): INTEGER;
+RETURN block[at] + 256 * block[at + 1] + 10000H * block[at + 2] + 1000000H * block[at + 3]
+END GetIn;
+
+PROCEDURE BlockOf(m: Store; at: INTEGER): Block;
+VAR t: Table; k: INTEGER;
+BEGIN k := (at - LEN(m.first)) DIV (1600 * NodeSize); t := m.tables[k DIV 1024]
+RETURN t.blocks[k MOD 1024]
+END BlockOf;
+
+PROCEDURE Set(VAR m: Store; item, field, value: INTEGER);
+VAR at: INTEGER; b: Block;
+BEGIN
+  at := item * NodeSize + field;
+  IF at < LEN(m.first) THEN SetIn(m.first, at, value)
+  ELSE b := BlockOf(m, at); SetIn(b.data, (at - LEN(m.first)) MOD LEN(b.data), value) END
+END Set;
+
+PROCEDURE Get(m: Store; item, field: INTEGER): INTEGER;
+VAR at, value: INTEGER; b: Block;
+BEGIN
+  at := item * NodeSize + field;
+  IF at < LEN(m.first) THEN value := GetIn(m.first, at)
+  ELSE b := BlockOf(m, at); value := GetIn(b.data, (at - LEN(m.first)) MOD LEN(b.data)) END
+RETURN value
+END Get;
+
+(* A new item with all fields 0. FALSE if there is no memory. *)
+PROCEDURE Grow(VAR m: Store): BOOLEAN;
+VAR k: INTEGER; t: Table; b: Block; ok: BOOLEAN;
+BEGIN
+  k := m.count * NodeSize - LEN(m.first); ok := TRUE;
+  IF (k >= 0) & (k MOD (1600 * NodeSize) = 0) THEN
+    k := k DIV (1600 * NodeSize); t := m.tables[k DIV 1024];
+    IF t = NIL THEN NEW(t); m.tables[k DIV 1024] := t; ok := t # NIL END;
+    IF ok THEN NEW(b); t.blocks[k MOD 1024] := b; ok := b # NIL END
+  END;
+  IF ok THEN INC(m.count) END
+RETURN ok
+END Grow;
+
+(* All items as they are, and free the memory. With keep = FALSE only that. *)
+PROCEDURE Emptied(VAR m: Store; keep: BOOLEAN): BYTES;
+VAR data, rest: BYTES; left, n, i, k: INTEGER; t: Table; b: Block;
+BEGIN
+  left := m.count * NodeSize; n := Math.Min(left, LEN(m.first)); DEC(left, n);
+  IF keep THEN ASSERT(Managed.Freeze(m.first, n, data) = Managed.Ok) END;
+  FOR i := 0 TO LEN(m.tables) - 1 DO
+    t := m.tables[i];
+    IF t # NIL THEN
+      FOR k := 0 TO LEN(t.blocks) - 1 DO
+        b := t.blocks[k];
+        IF b # NIL THEN
+          n := Math.Min(left, LEN(b.data)); DEC(left, n);
+          IF keep THEN
+            IF n = LEN(b.data) THEN data := Take(data) + BYTES(b.data)
+            ELSE ASSERT(Managed.Freeze(b.data, n, rest) = Managed.Ok); data := Take(data) + rest END
+          END;
+          FREE(b)
+        END
+      END;
+      FREE(t); m.tables[i] := NIL
+    END
+  END;
+  m.count := 0
+RETURN data
+END Emptied;
+
+(* ---- Names ---- *)
+
+PROCEDURE ByteAt(g: Gather; at: INTEGER): INTEGER;
+VAR b: INTEGER;
+BEGIN IF at < LEN(g.done) THEN b := g.done[at] ELSE b := g.block[at - LEN(g.done)] END
+RETURN b
+END ByteAt;
+
+(* Below 0, 0 or above 0. Any fixed order will do. *)
+PROCEDURE Order(names: Names; group, start, count, entry: INTEGER): INTEGER;
+VAR order, i, other: INTEGER;
+BEGIN
+  order := group - Get(names.entries, entry, GroupAt); IF order = 0 THEN order := count - Get(names.entries, entry, CountAt) END;
+  IF order = 0 THEN
+    other := Get(names.entries, entry, StartAt); i := 0;
+    WHILE (order = 0) & (i < count) DO order := ByteAt(names.text, start + i) - ByteAt(names.text, other + i); INC(i) END
+  END
+RETURN order
+END Order;
+
+(* The entry with this name, or 0. *)
+PROCEDURE Lookup(names: Names; group, start, count: INTEGER): INTEGER;
+VAR entry, order: INTEGER;
+BEGIN
+  entry := names.root; order := 1;
+  WHILE (entry # 0) & (order # 0) DO
+    order := Order(names, group, start, count, entry);
+    IF order < 0 THEN entry := Get(names.entries, entry, LeftAt) ELSIF order > 0 THEN entry := Get(names.entries, entry, RightAt) END
+  END
+RETURN entry
+END Lookup;
+
+(* Put the entry n into the tree t. The result is the tree then. *)
+PROCEDURE Insert(VAR names: Names; t, n: INTEGER): INTEGER;
+VAR other, level: INTEGER;
+BEGIN
+  IF t = 0 THEN t := n; Set(names.entries, n, LevelAt, 1)
+  ELSE
+    IF Order(names, Get(names.entries, n, GroupAt), Get(names.entries, n, StartAt), Get(names.entries, n, CountAt), t) < 0 THEN
+      other := Insert(names, Get(names.entries, t, LeftAt), n); Set(names.entries, t, LeftAt, other)
+    ELSE other := Insert(names, Get(names.entries, t, RightAt), n); Set(names.entries, t, RightAt, other) END;
+    level := Get(names.entries, t, LevelAt); other := Get(names.entries, t, LeftAt);
+    IF Get(names.entries, other, LevelAt) = level THEN
+      Set(names.entries, t, LeftAt, Get(names.entries, other, RightAt)); Set(names.entries, other, RightAt, t); t := other
+    END;
+    other := Get(names.entries, t, RightAt);
+    IF Get(names.entries, Get(names.entries, other, RightAt), LevelAt) = level THEN
+      Set(names.entries, t, RightAt, Get(names.entries, other, LeftAt)); Set(names.entries, other, LeftAt, t); t := other;
+      Set(names.entries, t, LevelAt, level + 1)
+    END
+  END
+RETURN t
+END Insert;
+
+(* The entry with this name, a new one if there is none. 0 if there is no memory for it. *)
+PROCEDURE Enter(VAR names: Names; group, start, count: INTEGER): INTEGER;
+VAR n: INTEGER; ok: BOOLEAN;
+BEGIN
+  n := Lookup(names, group, start, count);
+  IF n = 0 THEN
+    ok := TRUE; IF names.entries.count = 0 THEN ok := Grow(names.entries) END;               (* number 0, with level 0 *)
+    IF ok & Grow(names.entries) THEN
+      n := names.entries.count - 1;
+      Set(names.entries, n, GroupAt, group); Set(names.entries, n, StartAt, start); Set(names.entries, n, CountAt, count);
+      names.root := Insert(names, names.root, n)
+    END
+  END
+RETURN n
+END Enter;
+END XML.

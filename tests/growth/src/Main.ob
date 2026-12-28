@@ -1,0 +1,102 @@
+MODULE Main;
+(* Four times the input takes about four times the time, for every shape of it. If something is done again for all that came
+   before, it takes sixteen times. A stranger could stop a program with that. *)
+IMPORT XML, R := XML.Reader, Bytes, Console := IO.Console, Managed := Bytes.Managed, Math, Text, Time;
+
+CONST Shapes = 14; Never = 1000000000000;      (* longer than any run *)
+
+VAR clock: Time.Clock; reader: R.Reader; event: R.Event;
+
+PROCEDURE Now(): INTEGER;
+VAR t: Time.Timestamp;
+BEGIN Time.Wall(clock, t)
+RETURN Time.UnixNanos(t)
+END Now;
+
+PROCEDURE Repeated(s: STRING; n: INTEGER): STRING;
+BEGIN ASSERT(Text.Repeat(s, n, s))
+RETURN s
+END Repeated;
+
+(* s with # as a number, for each number up to n. *)
+PROCEDURE Numbered(s: STRING; n: INTEGER): STRING;
+VAR all, before, after: STRING; i: INTEGER;
+BEGIN ASSERT(Text.Cut(s, "#", before, after)); FOR i := 1 TO n DO all := all + (before + Text.FromInt(i) + after) END
+RETURN all
+END Numbered;
+
+PROCEDURE Document(shape, n: INTEGER; VAR what: STRING): STRING;
+VAR s: STRING;
+BEGIN
+  CASE shape OF
+    1: what := "many elements"; s := "<a>" + Repeated("<b>x</b>", n) + "</a>"
+  | 2: what := "deep elements"; s := "<a>" + Repeated(Repeated("<b>", 200) + Repeated("</b>", 200), n DIV 100) + "</a>"
+  | 3: what := "many prefixes"; s := "<a>" + Numbered("<b xmlns:p#='u'/>", n) + "</a>"
+  | 4: what := "many namespaces"; s := "<a>" + Numbered("<b xmlns='u#' c='d'/>", n) + "</a>"
+  | 5: what := "many attributes"; s := "<a>" + Repeated("<b" + Numbered(" c#=''", 200) + "/>", n DIV 50) + "</a>"
+  | 6: what := "many attributes with a namespace"; s := "<a xmlns:p='u'>" + Repeated("<b" + Numbered(" p:c#=''", 200) + "/>", n DIV 50) + "</a>"
+  | 7: what := "one long text"; s := "<a>" + Repeated("some text &amp; more ", 4 * n) + "</a>"
+  | 8: what := "one prefix again and again"; s := "<a xmlns:p='u'>" + Repeated("<p:b xmlns:p='v'/>", n) + "</a>"
+  | 9: what := "NextElement and GetText"; s := "<a>" + Repeated("<b><c>x</c><d>y</d></b>", n) + "</a>"
+  | 10: what := "NextInside and GetNamespace"; s := "<a" + Numbered(" xmlns:p#='u'", 250) + ">" + Repeated("<b/>", n) + "</a>"
+  | 11: what := "AddNode of each part"; s := "<a" + Numbered(" xmlns:p#='u'", 250) + ">" + Repeated("<p7:b>p9</p7:b>", n) + "</a>"
+  | 12: what := "Format"; s := "<a xmlns='u'>" + Repeated("<b c='d'>x &lt; y</b>", n) + "</a>"
+  | 13: what := "a Builder"
+  | 14: what := "XML.Reader"; s := "<a>" + Repeated("<b c='d'>x</b>", n) + "</a>"
+  END
+RETURN s
+END Document;
+
+PROCEDURE Events(data: BYTES);
+VAR block: ARRAY 4096 OF BYTE; from, input: Bytes.Range; limits: R.Limits; status: INTEGER;
+BEGIN
+  R.Defaults(limits); ASSERT(R.Reset(reader, limits) = R.Ok); status := R.NeedInput;
+  WHILE from.start < LEN(data) DO
+    from.count := LEN(block); IF from.count > LEN(data) - from.start THEN from.count := LEN(data) - from.start END;
+    ASSERT(Managed.CopyFrom(data, from, block, 0)); INC(from.start, from.count); input.start := 0; input.count := from.count;
+    REPEAT status := R.Next(reader, block, input, event) UNTIL status # R.Ok; ASSERT(status = R.NeedInput)
+  END;
+  ASSERT(R.Finish(reader) = R.Ok)
+END Events;
+
+(* The nanoseconds for that shape with n parts. *)
+PROCEDURE Took(shape, n: INTEGER; text: STRING): INTEGER;
+VAR data: BYTES; doc, item: XML.Node; err: XML.Error; b: XML.Builder; s: STRING; from, i, k: INTEGER;
+BEGIN
+  data := Text.Encode(text); from := Now(); i := 0; k := 0;
+  IF shape < 13 THEN
+    ASSERT(XML.ParseBytes(data, doc, err) = XML.Ok); IF shape > 8 THEN from := Now() END
+  END;
+  CASE shape OF
+    1, 2, 3, 4, 5, 6, 7, 8:
+  | 9: WHILE XML.NextElement(doc, "a/b", i, item) DO ASSERT((XML.GetText(item, "d", s) = XML.Ok) & (s = "y")); INC(k) END; ASSERT(k = n)
+  | 10: WHILE XML.NextInside(doc, "b", i, item) DO ASSERT((XML.GetNamespace(item, "p200", s) = XML.Ok) & (s = "u")); INC(k) END; ASSERT(k = n)
+  | 11:
+      XML.Begin(b, "c"); XML.PutAttribute(b, "xmlns:p7", "u"); WHILE XML.NextElement(doc, "a/*", i, item) DO XML.AddNode(b, item) END; XML.End(b);
+      ASSERT(XML.Finish(b, s, err) = XML.Ok)
+  | 12: ASSERT(LEN(XML.Format(doc)) > n)
+  | 13:
+      XML.Begin(b, "a"); FOR i := 1 TO n DO XML.Begin(b, "b"); XML.PutAttribute(b, "c", "d"); XML.PutText(b, "e", "f"); XML.End(b) END; XML.End(b);
+      ASSERT(XML.Finish(b, s, err) = XML.Ok)
+  | 14: Events(data)
+  END
+RETURN Now() - from
+END Took;
+
+(* Other programs can only make a run slower. So the best of the runs counts, and a bad result needs three rounds and five seconds. *)
+PROCEDURE main(): INTEGER;
+VAR shape, tries, i, small, large, began: INTEGER; what, few, many: STRING;
+BEGIN
+  FOR shape := 1 TO Shapes DO
+    few := Document(shape, 500, what); many := Document(shape, 2000, what); began := Now(); tries := 0; small := Never; large := Never;
+    REPEAT
+      INC(tries); FOR i := 1 TO 5 DO small := Math.Min(small, Took(shape, 500, few)) END; large := Math.Min(large, Took(shape, 2000, many))
+    UNTIL (large < 8 * small) OR (tries >= 3) & (Now() - began > 5000000000);
+    IF large >= 8 * small THEN
+      ASSERT(Console.ErrorLine(what + ": " + Text.FromInt(small DIV 1000) + " and, for four times as much, " + Text.FromInt(large DIV 1000) + " microseconds") = 0)
+    END;
+    ASSERT(large < 8 * small)
+  END
+RETURN 0
+END main;
+END Main.

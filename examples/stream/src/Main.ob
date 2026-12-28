@@ -1,0 +1,31 @@
+MODULE Main;
+(* Count the items of a feed that arrives in pieces, and add up the bytes of their titles, without a heap. *)
+IMPORT R := XML.Reader, Bytes;
+
+CONST Feed = "<rss><item><title>Frogs &amp; fish</title></item><item><title>T\u{e9}</title></item></rss>"::bytes;
+
+VAR reader: R.Reader; event: R.Event; items, size: INTEGER; inTitle: BOOLEAN;
+
+(* Use every event in the bytes of piece. The reader remembers where the last piece ended. *)
+PROCEDURE Take(piece: ARRAY OF BYTE; count: INTEGER): INTEGER;
+VAR input: Bytes.Range; status: INTEGER;
+BEGIN
+  input.start := 0; input.count := count;
+  status := R.Next(reader, piece, input, event);
+  WHILE status = R.Ok DO
+    IF event.kind = R.StartElement THEN
+      inTitle := R.Is(event, "title"::bytes); IF R.Is(event, "item"::bytes) THEN INC(items) END
+    ELSIF event.kind = R.EndElement THEN inTitle := FALSE
+    ELSIF (event.kind = R.Text) & inTitle THEN INC(size, event.count) END;
+    status := R.Next(reader, piece, input, event)
+  END
+RETURN status      (* NeedInput, unless the document is damaged *)
+END Take;
+
+PROCEDURE main(): INTEGER;
+VAR i: INTEGER; one: ARRAY 1 OF BYTE;
+BEGIN
+  FOR i := 0 TO LEN(Feed) - 1 DO one[0] := Feed[i]; ASSERT(Take(one, 1) = R.NeedInput) END;
+  ASSERT((R.Finish(reader) = R.Ok) & (items = 2) & (size = 15))
+RETURN 0 END main;
+END Main.

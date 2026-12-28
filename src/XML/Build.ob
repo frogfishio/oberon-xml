@@ -1,0 +1,256 @@
+MODULE XML;
+(* Building a document. The text is written at each call, and whether the call fits
+   those before it is known then, so the first mistake is kept with its number.
+   Finish reads the text back: that finds equal attributes and prefixes that are not
+   declared, and shows that a reader accepts it. *)
+IMPORT S := XML.Status, C := XML.Characters, Strings := Text;
+
+TYPE
+  (** What builds a document, call by call. A new Builder is ready to use, and nothing has to be closed. It is a plain value: a copy
+      goes on by itself.
+
+      `Begin` and `End` stand around an element. Directly after `Begin` come its attributes, with `PutAttribute`, and then what is
+      in it. `PutText` is an element with only a text.
+
+      These calls give no status. The Builder keeps the first mistake and ignores every call after it. `Finish` names it, with the
+      number of the call. *)
+  Builder* = RECORD
+    out: Gather;
+    open: BYTES; depth: INTEGER;           (* The names of the open elements, with / between them. *)
+    begun: BOOLEAN;                        (* Something was written. *)
+    rooted: BOOLEAN;                       (* The outermost element was begun. *)
+    inTag: BOOLEAN;                        (* The last tag still takes attributes. *)
+    around: BYTES;                         (* The declarations in the open elements, as IsAround reads them. *)
+    calls: INTEGER;
+    most: INTEGER; limited: BOOLEAN;       (* The bytes that the document may have. *)
+    failed, why, call: INTEGER; path: BYTES                  (* The first mistake. *)
+  END;
+
+(* ---- Whether the calls fit together ---- *)
+
+PROCEDURE Mistake(VAR b: Builder; code, why: INTEGER);
+BEGIN IF b.failed = Ok THEN b.failed := code; b.why := why; b.call := b.calls; b.path := b.open END
+END Mistake;
+
+PROCEDURE CheckText(VAR b: Builder; s: STRING);
+VAR i: INTEGER;
+BEGIN
+  i := 0; WHILE (i < LEN(s)) & C.IsChar(ORD(s[i])) DO INC(i) END;
+  IF i < LEN(s) THEN Mistake(b, InvalidCharacter, S.NoReason) END
+END CheckText;
+
+(* A name with at most one colon. Whether its prefix is declared is seen in Finish. *)
+PROCEDURE CheckName(VAR b: Builder; name: STRING);
+VAR wanted: Wanted;
+BEGIN IF ~TakeOnly(name, wanted) OR wanted.any OR (wanted.mode # AsWritten) THEN Mistake(b, InvalidName, S.BadName) END
+END CheckName;
+
+(* At the end of each call that writes. *)
+PROCEDURE CheckSize(VAR b: Builder);
+BEGIN IF b.limited & (Size(b.out) > b.most) THEN Mistake(b, TooLarge, S.LongDocument) END
+END CheckSize;
+
+(* An element or a text, in what is open. *)
+PROCEDURE CheckRoot(VAR b: Builder; element: BOOLEAN);
+BEGIN
+  IF b.depth = 0 THEN IF ~element THEN Mistake(b, InvalidState, S.TextOutside) ELSIF b.rooted THEN Mistake(b, InvalidState, S.SecondRoot) END END
+END CheckRoot;
+
+(* ---- Writing, without counting the call ---- *)
+
+PROCEDURE EndOfTag(VAR b: Builder);
+BEGIN IF b.inTag THEN PutByte(b.out, ORD(">")); b.inTag := FALSE END; b.begun := TRUE
+END EndOfTag;
+
+PROCEDURE Begin1(VAR b: Builder; name: STRING);
+BEGIN
+  CheckRoot(b, TRUE); IF b.depth = MaxDepth THEN Mistake(b, TooLarge, S.TooDeep) END; CheckName(b, name);
+  IF b.failed = Ok THEN
+    EndOfTag(b); PutByte(b.out, ORD("<")); PutWords(b.out, name); b.rooted := TRUE; b.inTag := TRUE;
+    IF b.depth > 0 THEN b.open := Take(b.open) + Encoded("/" + name) ELSE b.open := Encoded(name) END; INC(b.depth)
+  END
+END Begin1;
+
+PROCEDURE Remember1(VAR b: Builder; name: STRING; space: BYTES);
+VAR g: Gather; prefix, record: BYTES; k: INTEGER;
+
+  PROCEDURE PutPlace(n: INTEGER);
+  VAR i: INTEGER;
+  BEGIN FOR i := 1 TO PlaceSize DO PutByte(g, n MOD 256); n := n DIV 256 END
+  END PutPlace;
+
+BEGIN
+  prefix := Encoded(name); k := 6; IF LEN(prefix) = 5 THEN k := 5 END;
+  PutPart(g, prefix, k, LEN(prefix) - k); PutPart(g, space, 0, LEN(space));
+  PutPlace(LEN(prefix) - k); PutPlace(LEN(space)); PutPlace(b.depth); record := Gathered(g); b.around := Take(b.around) + record
+END Remember1;
+
+(* The declarations of the element that ends no longer apply. *)
+PROCEDURE Forget1(VAR b: Builder);
+VAR end: INTEGER; g: Gather;
+BEGIN
+  end := LEN(b.around);
+  WHILE (end > 0) & (PlaceIn(b.around, end - PlaceSize) = b.depth) DO
+    DEC(end, 3 * PlaceSize); DEC(end, PlaceIn(b.around, end) + PlaceIn(b.around, end + PlaceSize))
+  END;
+  IF end < LEN(b.around) THEN PutPart(g, b.around, 0, end); b.around := Gathered(g) END
+END Forget1;
+
+PROCEDURE End1(VAR b: Builder);
+VAR start: INTEGER; rest: Gather;
+BEGIN
+  IF b.depth = 0 THEN Mistake(b, InvalidState, S.StrayEnd) END;
+  IF b.failed = Ok THEN
+    start := LEN(b.open); WHILE (start > 0) & (b.open[start - 1] # ORD("/")) DO DEC(start) END;
+    IF b.inTag THEN PutWords(b.out, "/>"); b.inTag := FALSE
+    ELSE PutWords(b.out, "</"); PutPart(b.out, b.open, start, LEN(b.open) - start); PutByte(b.out, ORD(">")) END;
+    Forget1(b); DEC(b.depth); IF start > 0 THEN DEC(start) END; PutPart(rest, b.open, 0, start); b.open := Gathered(rest)
+  END
+END End1;
+
+PROCEDURE Text1(VAR b: Builder; text: STRING);
+VAR data: BYTES;
+BEGIN
+  CheckRoot(b, FALSE); CheckText(b, text);
+  IF b.failed = Ok THEN EndOfTag(b); data := Encoded(text); PutEscaped(b.out, data, 0, LEN(data), FALSE) END
+END Text1;
+
+(* ---- The calls ---- *)
+
+(** Forget the document and start again. A new Builder does not need it. A limit stays. *)
+PROCEDURE Reset*(VAR b: Builder);
+VAR blank: Builder;
+BEGIN blank.most := b.most; blank.limited := b.limited; b := blank
+END Reset;
+
+(** The document may have so many bytes in UTF-8, and no more. The call that goes beyond is the first mistake, with TooLarge. The
+    Builder writes nothing after it. It is checked after each call, so one `AddNode` can go over it in memory before it is refused:
+    keep the documents that you read small too, with `bytes` in Limits. Without this call there is no limit but MaxBytes. Set it
+    before `AddNode` puts many parts of a stranger's document into yours: a small part can become much longer, see `namespace` in
+    Limits. It stays for the documents after this one, and does not count as a call in `err.call`. *)
+PROCEDURE Limit*(VAR b: Builder; bytes: INTEGER);
+BEGIN ASSERT(bytes >= 0); b.most := bytes; b.limited := TRUE; CheckSize(b)
+END Limit;
+
+(** Start with <?xml version="1.0" encoding="UTF-8"?>. A document does not need it. Only as the first call. *)
+PROCEDURE AddDeclaration*(VAR b: Builder);
+BEGIN
+  INC(b.calls); IF b.begun THEN Mistake(b, InvalidState, S.NotFirst) END;
+  IF b.failed = Ok THEN PutWords(b.out, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"); b.begun := TRUE END;
+  CheckSize(b)
+END AddDeclaration;
+
+(** Begin an element. Its attributes come first, then what is in it, then `End`. The name is written as you give it, and can have a
+    prefix. Declare that like any attribute: `PutAttribute(b, "xmlns:media", "http://search.yahoo.com/mrss/")`. *)
+PROCEDURE Begin*(VAR b: Builder; name: STRING);
+BEGIN INC(b.calls); Begin1(b, name); CheckSize(b)
+END Begin;
+
+(** End the element that began last. *)
+PROCEDURE End*(VAR b: Builder);
+BEGIN INC(b.calls); End1(b); CheckSize(b)
+END End;
+
+(*! Which of the two texts is the name? The first, as in the file. Exchanged, the call compiles and writes Ada="name". *)
+(** An attribute of the element that has just begun. Every value is written so that a reader gets exactly it back. *)
+PROCEDURE PutAttribute*(VAR b: Builder; name, value: STRING);
+VAR data: BYTES;
+BEGIN
+  INC(b.calls); IF ~b.inTag THEN Mistake(b, InvalidState, S.LateAttribute) END; CheckName(b, name); CheckText(b, value);
+  IF b.failed = Ok THEN
+    data := Encoded(value); IF (name = "xmlns") OR Strings.StartsWith(name, "xmlns:") THEN Remember1(b, name, data) END;
+    PutByte(b.out, 32); PutWords(b.out, name); PutWords(b.out, "=\""); PutEscaped(b.out, data, 0, LEN(data), TRUE); PutByte(b.out, ORD("\""))
+  END;
+  CheckSize(b)
+END PutAttribute;
+
+(** Text inside the element. Markup in it is written as text: <b> becomes &lt;b&gt; *)
+PROCEDURE AddText*(VAR b: Builder; text: STRING);
+BEGIN INC(b.calls); Text1(b, text); CheckSize(b)
+END AddText;
+
+(*! Which of the two texts is the name? The first, as in the file. Exchanged, the call compiles and writes <Ada>name</Ada>. *)
+(** An element that has only a text: one call for `Begin`, `AddText` and `End`. *)
+PROCEDURE PutText*(VAR b: Builder; name, text: STRING);
+BEGIN INC(b.calls); Begin1(b, name); IF LEN(text) > 0 THEN Text1(b, text) END; End1(b); CheckSize(b)
+END PutText;
+
+(** A comment. InvalidValue if the text holds -- or a carriage return, or ends with -. *)
+PROCEDURE AddComment*(VAR b: Builder; text: STRING);
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  INC(b.calls); ok := TRUE;
+  FOR i := 0 TO LEN(text) - 1 DO
+    ok := ok & (ORD(text[i]) # 13) & ~((text[i] = "-") & ((i = LEN(text) - 1) OR (text[i + 1] = "-")))
+  END;
+  CheckText(b, text); IF ~ok THEN Mistake(b, InvalidValue, S.BadComment) END;
+  IF b.failed = Ok THEN EndOfTag(b); PutWords(b.out, "<!--"); PutWords(b.out, text); PutWords(b.out, "-->") END;
+  CheckSize(b)
+END AddComment;
+
+(*! Which of the two texts is the target? The first, as in the file. Exchanged, the call compiles if `data` is one word. *)
+(** A processing instruction, such as <?xml-stylesheet href="a.css"?> with the target xml-stylesheet. InvalidValue if the data holds
+    ?> or a carriage return, or starts with white space. *)
+PROCEDURE AddInstruction*(VAR b: Builder; target, data: STRING);
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  INC(b.calls); ok := (LEN(data) = 0) OR ~C.IsSpace(ORD(data[0]));
+  FOR i := 0 TO LEN(data) - 1 DO
+    ok := ok & (ORD(data[i]) # 13) & ~((data[i] = "?") & (i < LEN(data) - 1) & (data[i + 1] = ">"))
+  END;
+  CheckName(b, target);
+  IF Strings.EqualFoldASCII(target, "xml") THEN Mistake(b, InvalidName, S.ReservedTarget)
+  ELSIF Strings.Contains(target, ":") THEN Mistake(b, InvalidName, S.BadName) END;
+  CheckText(b, data); IF ~ok THEN Mistake(b, InvalidValue, S.BadData) END;
+  IF b.failed = Ok THEN
+    EndOfTag(b); PutWords(b.out, "<?"); PutWords(b.out, target);
+    IF LEN(data) > 0 THEN PutByte(b.out, 32); PutWords(b.out, data) END;
+    PutWords(b.out, "?>")
+  END;
+  CheckSize(b)
+END AddInstruction;
+
+(** A part of a document that was read, with all that is in it, as `Format` writes it. An element gets the xmlns attributes that it
+    needs and that the open elements do not have yet, so its names mean here what they meant there. If you add many parts with the
+    same prefix, declare that around them with `PutAttribute`, or each of them does. For parts of a stranger's document set a
+    `Limit`. A document adds everything in it. InvalidState for a Node that nothing was read into. *)
+PROCEDURE AddNode*(VAR b: Builder; v: Node);
+VAR at, end, kind: INTEGER;
+BEGIN
+  INC(b.calls); kind := Kind(v);
+  IF kind = None THEN Mistake(b, InvalidState, S.IsNone)
+  ELSE
+    at := v.at; end := Field(v, at, EndAt); IF kind = DocumentNode THEN INC(at) END;
+    WHILE (at < end) & (b.failed = Ok) DO
+      kind := KindOf(v, at); IF kind <= TextNode THEN CheckRoot(b, kind = ElementNode) END;
+      IF b.failed = Ok THEN
+        EndOfTag(b); IF kind = ElementNode THEN b.rooted := TRUE END;
+        PutTree(b.out, v, at, b.around); CheckSize(b); at := Field(v, at, EndAt)
+      END
+    END
+  END
+END AddNode;
+
+(** The document as text. The Builder is empty afterwards, also after a failure. To send or to store it, use `Text.Encode`.
+
+    The status of the first mistake: err.call is the number of the call, counted from 1, with this one as the last, and err.path the
+    elements around it. Duplicate for an attribute that an element has twice, and InvalidNamespace for a prefix that is not
+    declared: this is found only now, so err.call is 0 and err.path ends with the element. TooLarge beyond MaxDepth, MaxAttributes,
+    MaxBytes or your `Limit`. `text` changes only on Ok. `err` is always set. *)
+PROCEDURE Finish*(VAR b: Builder; VAR text: STRING; VAR err: Error): INTEGER;
+VAR data: BYTES; limits: Limits; doc: Node; found: Error;
+BEGIN
+  INC(b.calls); err.name := "";
+  IF b.depth > 0 THEN Mistake(b, InvalidState, S.StillOpen) ELSIF ~b.rooted THEN Mistake(b, InvalidState, S.NothingBegun) END;
+  IF b.failed # Ok THEN Refuse(err, b.failed, b.why); err.call := b.call; err.path := Decoded(b.path, 0, LEN(b.path))
+  ELSE
+    data := Gathered(b.out); Refuse(err, Ok, S.NoReason);
+    Defaults(limits); limits.depth := MaxDepth; limits.attributes := MaxAttributes; limits.bytes := MaxBytes; limits.nodes := MaxBytes;
+    limits.namespace := MaxBytes;
+    IF Run(data, limits, doc, found) = Ok THEN text := Decoded(data, 0, LEN(data))
+    ELSE Refuse(err, found.code, found.why); err.about := found.about; err.path := found.path END
+  END;
+  Reset(b)
+RETURN err.code
+END Finish;
+END XML.

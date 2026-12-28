@@ -1,0 +1,439 @@
+MODULE Reference;
+(* A second reader, written from XML 1.0 (fifth edition) and Namespaces in XML 1.0.
+   The numbers are those of their productions. It holds a document as an array of
+   characters with their places, is short and slow, and shares no code with the
+   library. What it has read it writes as Main does; see Read. *)
+IMPORT Text;
+
+CONST
+  Most* = 60000; MostSpaces = 400;
+  XMLSpace = "http://www.w3.org/XML/1998/namespace"; XMLNSSpace = "http://www.w3.org/2000/xmlns/";
+  Latin = "|iso-8859-1|iso_8859-1|iso8859-1|latin1|latin-1|"; Windows = "|windows-1252|cp1252|";
+  (* The bytes 128 to 159 of windows-1252, from the table that Unicode publishes: CP1252.TXT. A space stands for none. *)
+  Upper = "\u{20ac} \u{201a}\u{192}\u{201e}\u{2026}\u{2020}\u{2021}\u{2c6}\u{2030}\u{160}\u{2039}\u{152} \u{17d}  \u{2018}\u{2019}\u{201c}\u{201d}\u{2022}\u{2013}\u{2014}\u{2dc}\u{2122}\u{161}\u{203a}\u{153} \u{17e}\u{178}";
+  (* Why the builder must refuse *)
+  InvalidState* = 1; InvalidName* = 2; InvalidCharacter* = 3; InvalidValue* = 4;
+
+TYPE
+  Call* = RECORD op*: INTEGER; a*, b*: STRING END;           (* Main.Build has the numbers. *)
+  Calls* = RECORD count*: INTEGER; call*: ARRAY 100 OF Call END;
+
+VAR
+  c: ARRAY Most + 4 OF INTEGER; count, pos: INTEGER;       (* The characters, with a few zeros after them. *)
+  line, column: ARRAY Most + 4 OF INTEGER;
+  bad, spaces: BOOLEAN;                                      (* spaces: with namespaces and places *)
+  prefix, uri: ARRAY MostSpaces OF STRING; bound: INTEGER;
+  out, run: STRING; runAt: INTEGER;                          (* run is text that is not written yet. *)
+  encoding: STRING;
+
+PROCEDURE In(name, list: STRING): BOOLEAN;
+RETURN Text.Contains(list, "|" + name + "|")
+END In;
+
+(* ---- Characters ---- *)
+
+PROCEDURE Allowed*(c: INTEGER): BOOLEAN;                     (* 2 *)
+RETURN (c = 9) OR (c = 10) OR (c = 13) OR (c >= 32) & (c <= 0D7FFH) OR (c >= 0E000H) & (c <= 0FFFDH) OR (c >= 10000H) & (c <= 10FFFFH)
+END Allowed;
+
+PROCEDURE White(c: INTEGER): BOOLEAN;                        (* 3 *)
+RETURN (c = 9) OR (c = 10) OR (c = 13) OR (c = 32)
+END White;
+
+PROCEDURE Starts(c: INTEGER): BOOLEAN;                       (* 4 *)
+RETURN (c = ORD(":")) OR (c >= ORD("A")) & (c <= ORD("Z")) OR (c = ORD("_")) OR (c >= ORD("a")) & (c <= ORD("z"))
+  OR (c >= 0C0H) & (c <= 0D6H) OR (c >= 0D8H) & (c <= 0F6H) OR (c >= 0F8H) & (c <= 2FFH) OR (c >= 370H) & (c <= 37DH)
+  OR (c >= 37FH) & (c <= 1FFFH) OR (c >= 200CH) & (c <= 200DH) OR (c >= 2070H) & (c <= 218FH) OR (c >= 2C00H) & (c <= 2FEFH)
+  OR (c >= 3001H) & (c <= 0D7FFH) OR (c >= 0F900H) & (c <= 0FDCFH) OR (c >= 0FDF0H) & (c <= 0FFFDH) OR (c >= 10000H) & (c <= 0EFFFFH)
+END Starts;
+
+PROCEDURE Continues(c: INTEGER): BOOLEAN;                    (* 4a *)
+RETURN Starts(c) OR (c = ORD("-")) OR (c = ORD(".")) OR (c >= ORD("0")) & (c <= ORD("9")) OR (c = 0B7H) OR (c >= 300H) & (c <= 36FH) OR (c >= 203FH) & (c <= 2040H)
+END Continues;
+
+PROCEDURE Hex(b: INTEGER): STRING;
+CONST Digits = "0123456789abcdef";
+RETURN "%" + STR(Digits[b DIV 16]) + STR(Digits[b MOD 16])
+END Hex;
+
+(* As Main writes it: other bytes than those of printable ASCII in hexadecimal. *)
+PROCEDURE Show(c: INTEGER): STRING;
+VAR s: STRING;
+BEGIN
+  IF (c > 32) & (c < 127) & (c # ORD("%")) & (c # ORD("|")) THEN s := STR(CHR(c))
+  ELSIF c < 80H THEN s := Hex(c)
+  ELSIF c < 800H THEN s := Hex(0C0H + c DIV 64) + Hex(80H + c MOD 64)
+  ELSIF c < 10000H THEN s := Hex(0E0H + c DIV 4096) + Hex(80H + c DIV 64 MOD 64) + Hex(80H + c MOD 64)
+  ELSE s := Hex(0F0H + c DIV 262144) + Hex(80H + c DIV 4096 MOD 64) + Hex(80H + c DIV 64 MOD 64) + Hex(80H + c MOD 64) END
+RETURN s
+END Show;
+
+PROCEDURE Shown*(s: STRING): STRING;
+VAR r: STRING; i: INTEGER;
+BEGIN FOR i := 0 TO LEN(s) - 1 DO r := r + Show(ORD(s[i])) END
+RETURN r
+END Shown;
+
+PROCEDURE Part(from, end: INTEGER): STRING;
+VAR s: STRING;
+BEGIN WHILE from < end DO s := s + STR(CHR(c[from])); INC(from) END
+RETURN s
+END Part;
+
+(* A name in one or two parts (Namespaces, 7), or in one only (4). *)
+PROCEDURE Named(s: STRING; parts: INTEGER): BOOLEAN;
+VAR i: INTEGER; ok, first: BOOLEAN;
+BEGIN
+  ok := s # ""; first := TRUE;
+  FOR i := 0 TO LEN(s) - 1 DO
+    IF s[i] = ":" THEN ok := ok & ~first & (parts = 2); parts := 1; first := TRUE
+    ELSE ok := ok & Continues(ORD(s[i])) & (~first OR Starts(ORD(s[i]))); first := FALSE END
+  END
+RETURN ok & ~first
+END Named;
+
+(* ---- From bytes to characters ---- *)
+
+PROCEDURE Add(code: INTEGER);
+BEGIN IF count < Most THEN c[count] := code; INC(count) ELSE bad := TRUE END
+END Add;
+
+PROCEDURE FromUTF16(data: BYTES; high: INTEGER);
+VAR i, unit, low: INTEGER;
+BEGIN
+  i := 2; bad := ODD(LEN(data));
+  WHILE ~bad & (i < LEN(data)) DO
+    unit := data[i + high] * 256 + data[i + 1 - high]; INC(i, 2);
+    IF (unit >= 0D800H) & (unit < 0DC00H) & (i < LEN(data)) THEN
+      low := data[i + high] * 256 + data[i + 1 - high]; INC(i, 2); bad := (low < 0DC00H) OR (low > 0DFFFH);
+      Add((unit - 0D800H) * 1024 + low - 0DC00H + 10000H)
+    ELSE bad := (unit >= 0D800H) & (unit <= 0DFFFH); Add(unit) END
+  END
+END FromUTF16;
+
+PROCEDURE FromUTF8(data: BYTES; i: INTEGER);
+VAR b, more, code, least: INTEGER;
+BEGIN
+  WHILE ~bad & (i < LEN(data)) DO
+    b := data[i]; INC(i); more := 0; code := b; least := 0;
+    IF b >= 0F8H THEN bad := TRUE ELSIF b >= 0F0H THEN more := 3; code := b - 0F0H; least := 10000H
+    ELSIF b >= 0E0H THEN more := 2; code := b - 0E0H; least := 800H ELSIF b >= 0C0H THEN more := 1; code := b - 0C0H; least := 80H
+    ELSIF b >= 80H THEN bad := TRUE END;
+    WHILE ~bad & (more > 0) DO
+      IF (i = LEN(data)) OR (data[i] DIV 64 # 2) THEN bad := TRUE ELSE code := code * 64 + data[i] MOD 64; INC(i); DEC(more) END
+    END;
+    bad := bad OR (code < least) OR (code > 10FFFFH) OR (code >= 0D800H) & (code <= 0DFFFH); Add(code)
+  END
+END FromUTF8;
+
+PROCEDURE FromOne(data: BYTES; windows: BOOLEAN);
+VAR i, b: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(data) - 1 DO
+    b := data[i]; IF windows & (b DIV 32 = 4) THEN b := ORD(Upper[b - 128]); bad := bad OR (b = 32) END; Add(b)
+  END
+END FromOne;
+
+(* ---- Reading ---- *)
+
+PROCEDURE Is(what: STRING): BOOLEAN;
+VAR i: INTEGER;
+BEGIN i := 0; WHILE (i < LEN(what)) & (pos + i < count) & (c[pos + i] = ORD(what[i])) DO INC(i) END
+RETURN i = LEN(what)
+END Is;
+
+(* Past what, which must be here. *)
+PROCEDURE Take(what: STRING);
+BEGIN IF Is(what) THEN INC(pos, LEN(what)) ELSE bad := TRUE END
+END Take;
+
+(* Past white space. FALSE if there is none. *)
+PROCEDURE Gap(): BOOLEAN;
+VAR start: INTEGER;
+BEGIN start := pos; WHILE (pos < count) & White(c[pos]) DO INC(pos) END
+RETURN pos > start
+END Gap;
+
+PROCEDURE Name(): STRING;                                    (* 5 *)
+VAR start: INTEGER; s: STRING;
+BEGIN
+  start := pos; IF (pos < count) & Starts(c[pos]) THEN INC(pos); WHILE (pos < count) & Continues(c[pos]) DO INC(pos) END ELSE bad := TRUE END;
+  s := Part(start, pos)
+RETURN s
+END Name;
+
+(* One character as a reader sees it, with one kind of line end (2.11). *)
+PROCEDURE One(): INTEGER;
+VAR code: INTEGER;
+BEGIN
+  code := c[pos]; bad := bad OR ~Allowed(code) OR (pos >= count);
+  IF code = 13 THEN code := 10; IF Is("\r\n") THEN INC(pos) END END; INC(pos)
+RETURN code
+END One;
+
+PROCEDURE Reference(): INTEGER;                              (* 66, 68 and 4.6 *)
+VAR code, d, base, digits: INTEGER;
+BEGIN
+  code := 0;
+  IF Is("&lt;") THEN code := 60 ELSIF Is("&gt;") THEN code := 62 ELSIF Is("&amp;") THEN code := 38 ELSIF Is("&quot;") THEN code := 34 ELSIF Is("&apos;") THEN code := 39 END;
+  IF code # 0 THEN WHILE c[pos] # ORD(";") DO INC(pos) END; INC(pos)
+  ELSE
+    Take("&#"); base := 10; IF Is("x") THEN INC(pos); base := 16 END; digits := 0;
+    REPEAT
+      d := c[pos]; IF (d >= 48) & (d <= 57) THEN DEC(d, 48) ELSIF (d >= 65) & (d <= 70) THEN DEC(d, 55) ELSIF (d >= 97) & (d <= 102) THEN DEC(d, 87) ELSE d := 99 END;
+      IF d < base THEN INC(digits); INC(pos); IF code < 1114112 THEN code := code * base + d END END
+    UNTIL d >= base;
+    Take(";"); bad := bad OR (digits = 0) OR ~Allowed(code)
+  END
+RETURN code
+END Reference;
+
+PROCEDURE Place(at: INTEGER): STRING;
+VAR s: STRING;
+BEGIN IF spaces THEN s := "|" + Text.FromInt(line[at]) + ":" + Text.FromInt(column[at]) END
+RETURN s
+END Place;
+
+PROCEDURE Flush;
+BEGIN IF run # "" THEN out := out + ("|T" + run + Place(runAt)); run := "" END
+END Flush;
+
+PROCEDURE Comment;                                           (* 15 *)
+VAR start: INTEGER; s: STRING;
+BEGIN
+  start := pos; INC(pos, 4); WHILE ~bad & ~Is("--") DO s := s + Show(One()) END; Take("-->");
+  Flush; out := out + ("|C" + s + Place(start))
+END Comment;
+
+PROCEDURE Instruction;                                       (* 16 *)
+VAR start: INTEGER; s, target: STRING;
+BEGIN
+  start := pos; INC(pos, 2); target := Name(); bad := bad OR (Text.LowerASCII(target) = "xml") OR spaces & ~Named(target, 1);
+  IF ~Is("?>") THEN bad := bad OR ~Gap(); WHILE ~bad & ~Is("?>") DO s := s + Show(One()) END END; Take("?>");
+  Flush; out := out + ("|P" + Shown(target) + "|=" + s + Place(start))
+END Instruction;
+
+PROCEDURE Miscellany;                                        (* 27 *)
+VAR more: BOOLEAN;
+BEGIN
+  REPEAT more := Gap(); IF Is("<!--") THEN Comment; more := TRUE ELSIF Is("<?") THEN Instruction; more := TRUE END UNTIL ~more OR bad
+END Miscellany;
+
+(* The namespace of a prefix. FALSE if it is not declared. *)
+PROCEDURE Bound(p: STRING; VAR u: STRING): BOOLEAN;
+VAR i: INTEGER;
+BEGIN
+  i := bound - 1; WHILE (i >= 0) & (prefix[i] # p) DO DEC(i) END; u := "";
+  IF i >= 0 THEN u := uri[i] ELSIF p = "xml" THEN u := XMLSpace END
+RETURN (i >= 0) OR (p = "xml") OR (p = "")
+END Bound;
+
+PROCEDURE Declare(p, u: STRING);                             (* Namespaces, 2.2 and 3 *)
+BEGIN
+  bad := bad OR (p = "xmlns") OR (u = XMLNSSpace) OR ((p = "xml") # (u = XMLSpace)) OR (p # "") & (u = ""); prefix[bound] := p; uri[bound] := u; INC(bound)
+END Declare;
+
+(* {namespace}local, or in a plain reading the name as it is. *)
+PROCEDURE Full(name: STRING; attribute: BOOLEAN): STRING;
+VAR p, local, u: STRING;
+BEGIN
+  IF ~spaces THEN u := Shown(name)
+  ELSE
+    IF ~Text.Cut(name, ":", p, local) THEN p := ""; local := name END;
+    bad := bad OR ~Named(name, 2) OR (p = "xmlns") OR ~Bound(p, u);
+    IF attribute & (p = "") THEN u := "" END;
+    IF u # "" THEN u := "{" + Shown(u) + "}" END; u := u + Shown(local)
+  END
+RETURN u
+END Full;
+
+PROCEDURE Value(VAR shown: STRING): STRING;                  (* 10 and 3.3.3 *)
+VAR quote, code: INTEGER; s: STRING;
+BEGIN
+  quote := c[pos]; bad := bad OR (quote # 34) & (quote # 39); INC(pos); shown := "";
+  WHILE ~bad & (c[pos] # quote) DO
+    IF Is("<") THEN bad := TRUE ELSE
+      IF Is("&") THEN code := Reference() ELSE code := One(); IF White(code) THEN code := 32 END END;
+      IF ~bad THEN s := s + STR(CHR(code)); shown := shown + Show(code) END
+    END
+  END;
+  INC(pos)
+RETURN s
+END Value;
+
+PROCEDURE Element;                                           (* 39 to 44 *)
+CONST MostAttributes = 100;
+VAR start, before, n, i, k: INTEGER; name, plain, p, local, full: STRING; empty: BOOLEAN; key, value, shown: ARRAY MostAttributes OF STRING;
+
+  PROCEDURE Content;                                         (* 43 *)
+  VAR start, code: INTEGER;
+  BEGIN
+    WHILE ~bad & ~Is("</") DO
+      IF Is("<!--") THEN Comment ELSIF Is("<?") THEN Instruction
+      ELSIF Is("<![CDATA[") THEN
+        INC(pos, 9); WHILE ~bad & ~Is("]]>") DO IF run = "" THEN runAt := pos END; run := run + Show(One()) END; Take("]]>")
+      ELSIF Is("<") THEN Element
+      ELSE
+        start := pos; bad := bad OR Is("]]>"); IF Is("&") THEN code := Reference() ELSE code := One() END;
+        IF ~bad THEN IF run = "" THEN runAt := start END; run := run + Show(code) END
+      END
+    END
+  END Content;
+
+BEGIN
+  start := pos; before := bound; INC(pos); name := Name(); n := 0;
+  WHILE ~bad & Gap() & ~Is(">") & ~Is("/>") DO
+    key[n] := Name(); bad := bad OR (n = MostAttributes - 1); IF Gap() THEN END; Take("="); IF Gap() THEN END; value[n] := Value(plain); shown[n] := plain; INC(n)
+  END;
+  FOR i := 0 TO n - 1 DO
+    FOR k := 0 TO i - 1 DO bad := bad OR (key[i] = key[k]) END;
+    IF spaces & (key[i] = "xmlns") THEN Declare("", value[i]) ELSIF spaces & Text.Cut(key[i], ":", p, local) & (p = "xmlns") THEN bad := bad OR ~Named(local, 1); Declare(local, value[i]) END
+  END;
+  full := Full(name, FALSE); Flush; out := out + ("|(" + full);
+  FOR i := 0 TO n - 1 DO
+    IF ~spaces OR (key[i] # "xmlns") & ~Text.StartsWith(key[i], "xmlns:") THEN
+      key[i] := Full(key[i], TRUE); FOR k := 0 TO i - 1 DO bad := bad OR (key[i] = key[k]) & (key[i] # "") END; out := out + ("|@" + key[i] + "|=" + shown[i])
+    ELSE key[i] := "" END
+  END;
+  out := out + Place(start); empty := Is("/>");
+  IF empty THEN INC(pos, 2) ELSE Take(">"); Content; Take("</"); bad := bad OR (Name() # name); IF Gap() THEN END; Take(">") END;
+  Flush; out := out + "|)"; bound := before
+END Element;
+
+(* A quoted text in the declaration or in a DOCTYPE. *)
+PROCEDURE Quoted(): STRING;
+VAR quote, start, code: INTEGER; s: STRING;
+BEGIN
+  quote := c[pos]; bad := bad OR (quote # 34) & (quote # 39); INC(pos); start := pos;
+  WHILE ~bad & (c[pos] # quote) DO code := One() END; s := Part(start, pos); INC(pos)
+RETURN s
+END Quoted;
+
+PROCEDURE Setting(name: STRING): STRING;
+VAR s: STRING;
+BEGIN Take(name); IF Gap() THEN END; Take("="); IF Gap() THEN END; s := Quoted()
+RETURN s
+END Setting;
+
+PROCEDURE Declaration;                                       (* 23 to 26, 32, 80 and 81 *)
+VAR s: STRING; i: INTEGER; gap: BOOLEAN;
+BEGIN
+  encoding := "";
+  IF Is("<?xml") & White(c[5]) THEN
+    INC(pos, 5); gap := Gap(); s := Setting("version"); bad := bad OR (LEN(s) < 3) OR ~Text.StartsWith(s, "1.");
+    FOR i := 2 TO LEN(s) - 1 DO bad := bad OR (s[i] < "0") OR (s[i] > "9") END; gap := Gap();
+    IF Is("encoding") THEN
+      s := Setting("encoding"); bad := bad OR ~gap OR (s = "") OR ~Named(s, 1); encoding := Text.LowerASCII(s); gap := Gap();
+      FOR i := 0 TO LEN(s) - 1 DO bad := bad OR (s[i] >= "\u{80}") OR (i = 0) & (s[i] = "_") END
+    END;
+    IF Is("standalone") THEN s := Setting("standalone"); bad := bad OR ~gap OR (s # "yes") & (s # "no"); gap := Gap() END;
+    Take("?>")
+  END
+END Declaration;
+
+PROCEDURE Doctype;                                           (* 28, 75, and 11 to 13; one with declarations is refused *)
+VAR s: STRING; i, code: INTEGER; gap: BOOLEAN;
+BEGIN
+  INC(pos, 9); bad := bad OR ~Gap(); s := Name(); bad := bad OR spaces & ~Named(s, 2); gap := Gap();
+  IF Is("SYSTEM") THEN INC(pos, 6); bad := bad OR ~gap OR ~Gap(); s := Quoted(); gap := Gap()
+  ELSIF Is("PUBLIC") THEN
+    INC(pos, 6); bad := bad OR ~gap OR ~Gap(); s := Quoted();
+    FOR i := 0 TO LEN(s) - 1 DO
+      code := ORD(s[i]);
+      bad := bad OR ~((code = 10) OR (code = 13) OR (code = 32) OR (code >= 48) & (code <= 57) OR (code >= 65) & (code <= 90) OR (code >= 97) & (code <= 122) OR (code < 80H) & Text.Contains("-'()+,./:=?;!*#@$_%", STR(CHR(code))))
+    END;
+    bad := bad OR ~Gap(); s := Quoted(); gap := Gap()
+  END;
+  Take(">")
+END Doctype;
+
+(* Read a document as namespaces say and with places, or as plain events. The result is
+   "refused", or 0 and then |(name for an element, |@name|=value for an attribute, |T, |C and |P
+   for text, comment and instruction, |) for the end of an element, and |line:column. *)
+PROCEDURE Read*(data: BYTES; withSpaces: BOOLEAN): STRING;
+VAR i, l, k: INTEGER; mark, sixteen: BOOLEAN; s: STRING;
+BEGIN
+  bad := FALSE; spaces := withSpaces; bound := 0; count := 0; pos := 0; out := "0"; run := ""; mark := FALSE; sixteen := FALSE;
+  IF (LEN(data) >= 2) & (data[0] = 255) & (data[1] = 254) THEN FromUTF16(data, 1); sixteen := TRUE
+  ELSIF (LEN(data) >= 2) & (data[0] = 254) & (data[1] = 255) THEN FromUTF16(data, 0); sixteen := TRUE
+  ELSE
+    mark := (LEN(data) >= 3) & (data[0] = 0EFH) & (data[1] = 0BBH) & (data[2] = 0BFH);
+    (* The declaration is ASCII in all of these, and says how to read the rest. *)
+    IF mark THEN FromUTF8(data, 3) ELSE FromOne(data, FALSE) END;
+    IF ~bad THEN Declaration END; pos := 0; count := 0;
+    IF ~bad THEN
+      IF ~mark & In(encoding, Latin) THEN FromOne(data, FALSE) ELSIF ~mark & In(encoding, Windows) THEN FromOne(data, TRUE)
+      ELSE
+        bad := ~In(encoding, "||utf-8|utf8|us-ascii|ascii|"); FromUTF8(data, 3 * ORD(mark));
+        IF In(encoding, "|us-ascii|ascii|") THEN FOR i := 0 TO count - 1 DO bad := bad OR (c[i] >= 80H) END END
+      END
+    END
+  END;
+  FOR i := 0 TO 3 DO c[count + i] := 0 END; l := 1; k := 1;
+  FOR i := 0 TO count DO line[i] := l; column[i] := k; INC(k); IF (c[i] = 10) OR (c[i] = 13) & (c[i + 1] # 10) THEN INC(l); k := 1 END END;
+  IF ~bad THEN Declaration; IF sixteen THEN bad := bad OR ~In(encoding, "||utf-16|utf-16le|utf-16be|") END END;
+  IF ~bad THEN Miscellany; IF Is("<!DOCTYPE") THEN Doctype; Miscellany END; IF Is("<") THEN Element ELSE bad := TRUE END; IF ~bad THEN Miscellany END END;
+  IF bad OR (pos # count) THEN s := "refused" ELSE s := out END
+RETURN s
+END Read;
+
+(* ---- The builder ---- *)
+
+
+PROCEDURE Clean(s: STRING): BOOLEAN;
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN ok := TRUE; FOR i := 0 TO LEN(s) - 1 DO ok := ok & Allowed(ORD(s[i])) END
+RETURN ok
+END Clean;
+
+(* What the builder has to answer to calls: the events of the document, and why it must
+   refuse. First is the first fault of a call. Without one, those that only the whole
+   document shows may be reported in any order: twice and unbound. *)
+PROCEDURE Built*(calls: Calls; VAR first: INTEGER; VAR twice, unbound: BOOLEAN): STRING;
+VAR i, k, depth, used: INTEGER; rooted, begun, tag: BOOLEAN; s: STRING; names: ARRAY 100 OF STRING; call: Call;
+
+  PROCEDURE Fail(ok: BOOLEAN; why: INTEGER);
+  BEGIN IF ~ok & (first = 0) THEN first := why END
+  END Fail;
+
+  PROCEDURE Known(name: STRING);
+  BEGIN IF Text.Contains(name, ":") & ~Text.StartsWith(name, "p:") & ~Text.StartsWith(name, "xml:") & (name # "xmlns:p") THEN unbound := TRUE END
+  END Known;
+
+  PROCEDURE Begin(name: STRING);
+  BEGIN
+    Fail(~rooted OR (depth > 0), InvalidState); Fail(Named(name, 2), InvalidName); Known(name);
+    Flush; out := out + ("|(" + Shown(name)); INC(depth); rooted := TRUE; begun := TRUE; tag := TRUE; used := 0
+  END Begin;
+
+  PROCEDURE AddText(s: STRING);
+  BEGIN Fail(depth > 0, InvalidState); Fail(Clean(s), InvalidCharacter); run := run + Shown(s); tag := FALSE
+  END AddText;
+
+  PROCEDURE End;
+  BEGIN Fail(depth > 0, InvalidState); DEC(depth, ORD(depth > 0)); Flush; out := out + "|)"; tag := FALSE
+  END End;
+
+BEGIN
+  first := 0; twice := FALSE; unbound := FALSE; depth := 0; used := 0; rooted := FALSE; begun := FALSE; tag := FALSE; spaces := FALSE; out := "0"; run := "";
+  FOR i := 0 TO calls.count - 1 DO
+    call := calls.call[i];
+    CASE call.op OF
+      1: Begin(call.a)
+    | 2: End
+    | 3: Fail(tag, InvalidState); Fail(Named(call.a, 2), InvalidName); Fail(Clean(call.b), InvalidCharacter); Known(call.a);
+        FOR k := 0 TO used - 1 DO twice := twice OR (names[k] = call.a) END; names[used] := call.a; INC(used); out := out + ("|@" + Shown(call.a) + "|=" + Shown(call.b))
+    | 4: AddText(call.a)
+    | 5: Begin(call.a); IF call.b # "" THEN AddText(call.b) END; End
+    | 6: Fail(Clean(call.a), InvalidCharacter); Fail(~Text.Contains(call.a, "--") & ~Text.EndsWith(call.a, "-") & ~Text.Contains(call.a, "\r"), InvalidValue);
+        Flush; out := out + ("|C" + Shown(call.a)); tag := FALSE; begun := TRUE
+    | 7: Fail(Named(call.a, 1) & (Text.LowerASCII(call.a) # "xml"), InvalidName); Fail(Clean(call.b), InvalidCharacter);
+        Fail(~Text.Contains(call.b, "?>") & ~Text.Contains(call.b, "\r") & ((call.b = "") OR ~White(ORD(call.b[0]))), InvalidValue);
+        Flush; out := out + ("|P" + Shown(call.a) + "|=" + Shown(call.b)); tag := FALSE; begun := TRUE
+    | 8: Fail(~begun, InvalidState); begun := TRUE
+    END
+  END;
+  Fail(rooted & (depth = 0), InvalidState); Flush
+RETURN out
+END Built;
+END Reference.
